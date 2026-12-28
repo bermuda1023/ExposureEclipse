@@ -260,6 +260,8 @@ export function FundAnalysis() {
       : {}),
   );
   const [lastRunSig, setLastRunSig] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState<string>("");
+  const [setupCollapsed, setSetupCollapsed] = useState<boolean>(false);
 
   const currentTotal = Object.values(currentInvestments).reduce((a, b) => a + b, 0);
   const totalCapital = currentTotal + newCapital;
@@ -479,6 +481,175 @@ export function FundAnalysis() {
     )
   );
 
+  const filteredAssets = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return assets;
+    return assets.filter((a) =>
+      a.name.toLowerCase().includes(q) ||
+      (SHORT_NAME[a.id] ?? "").toLowerCase().includes(q) ||
+      a.strategy.toLowerCase().includes(q) ||
+      a.manager.toLowerCase().includes(q),
+    );
+  }, [assets, searchQuery]);
+
+  const hedgeFunds = useMemo(() => filteredAssets.filter((a) => a.kind === "hedge_fund"), [filteredAssets]);
+  const refIndices = useMemo(() => filteredAssets.filter((a) => a.kind === "reference"), [filteredAssets]);
+
+  const renderAssetRow = (a: FundAsset) => {
+    const eff = effectiveMinInv(a);
+    const overridden = minInvOverrides[a.id] !== undefined && minInvOverrides[a.id] !== a.minInvestment;
+    const win = !resultStale ? result?.stats.find((s) => s.assetId === a.id) : undefined;
+    const cagr = win?.annualisedReturn ?? a.annualisedReturn;
+    const vol = win?.annualisedVol ?? a.annualisedVol;
+    const nMo = win?.nMonths ?? a.nMonths;
+    const cap = maxWeights[a.id] ?? 1;
+    const o = overrides[a.id];
+    const capDollars = cap * totalCapital;
+    const ticketBlocked = !!(
+      respectMin &&
+      selected.has(a.id) &&
+      eff > 0 &&
+      totalCapital > 0 &&
+      capDollars + 0.5 < eff &&
+      (currentInvestments[a.id] ?? 0) <= 0
+    );
+    const retOverridden = o?.annualisedReturn != null;
+    const volOverridden = o?.annualisedVol != null;
+    return (
+      <tr key={a.id} style={selected.has(a.id) ? S.rowOn : S.rowOff}>
+        <td className="chk">
+          <input type="checkbox" checked={selected.has(a.id)} onChange={() => toggle(a.id)} />
+        </td>
+        <td>
+          <div className="fof-fund-cell">
+            <span className="fof-dot" style={{ background: ASSET_COLOR[a.id] ?? "#64748b" }} />
+            <div style={{ minWidth: 0 }}>
+              <div className="fund-name" title={a.name}>
+                <span>{SHORT_NAME[a.id] ?? a.name}</span>
+                {a.id === "militia" && <span className="fof-badge fof-badge-new">NEW</span>}
+                {a.illiquid && <span className="fof-badge fof-badge-lock" title={a.lockup}>lockup</span>}
+                {a.kind === "reference" && <span className="fof-badge fof-badge-idx">index</span>}
+                {a.warning && (
+                  <span className="fof-badge fof-badge-warn" title={a.warning}>
+                    ⚠ note
+                  </span>
+                )}
+              </div>
+              <div className="fund-meta">
+                {a.strategy}
+                {nMo ? ` · ${nMo} mo` : ""}
+                {a.docs?.map((d) => (
+                  <a key={d.url} href={d.url} target="_blank" rel="noopener noreferrer">
+                    {d.label} ↗
+                  </a>
+                ))}
+              </div>
+            </div>
+          </div>
+        </td>
+        <td className="num">
+          <PercentInput
+            value={o?.annualisedReturn ?? cagr}
+            placeholder={(cagr * 100).toFixed(1)}
+            highlight={retOverridden ? "#fef3c7" : undefined}
+            title={retOverridden ? `Override · empirical ${(cagr * 100).toFixed(1)}%` : "Empirical return. Edit to override."}
+            onChange={(v) => {
+              const next =
+                v == null || Math.abs(v - cagr) < 0.0005 ? null : v;
+              setOverride(a.id, { annualisedReturn: next });
+            }}
+          />
+        </td>
+        <td className="num">
+          <PercentInput
+            value={o?.annualisedVol ?? vol}
+            placeholder={(vol * 100).toFixed(1)}
+            highlight={volOverridden ? "#fef3c7" : undefined}
+            title={volOverridden ? `Override · empirical ${(vol * 100).toFixed(1)}%` : "Empirical vol. Edit to override."}
+            onChange={(v) => {
+              const next =
+                v == null || Math.abs(v - vol) < 0.0005 ? null : v;
+              setOverride(a.id, { annualisedVol: next });
+            }}
+          />
+        </td>
+        <td className="num">
+          <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 2 }}>
+            <DollarInput
+              value={currentInvestments[a.id] ?? 0}
+              onChange={(v) => setCurrentInv(a.id, v)}
+              width={96}
+              highlight={(currentInvestments[a.id] ?? 0) > 0 ? "#dbeafe" : undefined}
+              title={(currentInvestments[a.id] ?? 0) > 0
+                ? `Currently invested — will be a floor if "no-sell" is on`
+                : "Enter your current position, if any"}
+            />
+            {(currentInvestments[a.id] ?? 0) > 0 && noSell && totalCapital > 0 && (
+              <span className="hint-mini">
+                floor {PCT((currentInvestments[a.id]!) / totalCapital, 1)}
+              </span>
+            )}
+          </div>
+        </td>
+        <td className="num">
+          <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 2 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 4, justifyContent: "flex-end" }}>
+              <DollarInput
+                value={eff}
+                onChange={(v) => setMinInv(a.id, v)}
+                width={96}
+                highlight={overridden ? "#fef3c7" : undefined}
+                title={overridden ? `Overridden from PDF default ${CURRENCY(a.minInvestment)}` : "PDF default"}
+              />
+              {overridden && (
+                <button
+                  type="button"
+                  onClick={() => setMinInv(a.id, null)}
+                  title="Reset to PDF default"
+                  style={{ all: "unset", cursor: "pointer", color: "#64748b", fontSize: "0.8rem" }}
+                >
+                  ↺
+                </button>
+              )}
+            </div>
+            {ticketBlocked ? (
+              <span className="hint-mini hint-block" title="Cap is below this fund's minimum — excluded rather than a stub ticket.">
+                excluded &lt; min
+              </span>
+            ) : respectMin && eff > 0 && totalCapital > 0 ? (
+              <span className="hint-mini">
+                min {PCT(eff / totalCapital, 1)}
+              </span>
+            ) : null}
+          </div>
+        </td>
+        <td className="num">
+          <PercentInput
+            value={maxWeights[a.id] ?? null}
+            placeholder="—"
+            onChange={(v) => setMaxWeight(a.id, v)}
+            max={1}
+            width={62}
+            title="Blank = uncapped"
+          />
+        </td>
+        <td className="num">
+          <PercentInput
+            value={o?.correlationCap ?? null}
+            placeholder="—"
+            onChange={(v) => setOverride(a.id, { correlationCap: v })}
+            max={1}
+            width={62}
+            title="Blank = no correlation cap"
+          />
+        </td>
+      </tr>
+    );
+  };
+
+  const heldPct = totalCapital > 0 ? (currentTotal / totalCapital) * 100 : 0;
+  const newPct = totalCapital > 0 ? (newCapital / totalCapital) * 100 : 100;
+
   return (
     <div className="fof">
       <Header
@@ -489,21 +660,46 @@ export function FundAnalysis() {
         running={optimizeMutation.isPending}
         scanning={robustnessMutation.isPending}
         nAssets={selected.size}
+        totalCapital={totalCapital}
+        stale={resultStale}
       />
 
       <div className="fof-body">
+      {result && (
+        <div className="fof-setup-toggle">
+          <span>
+            <b>Setup:</b> {selected.size} assets selected · {CURRENCY(totalCapital)} total ({CURRENCY(currentTotal)} held + {CURRENCY(newCapital)} new) · objective <b>{objective}</b> · window <b>{historyWindowStart ?? "all history"}</b>
+          </span>
+          <button
+            type="button"
+            className="fof-mini-btn"
+            onClick={() => setSetupCollapsed((v) => !v)}
+          >
+            {setupCollapsed ? "Show Universe & Book ▾" : "Hide Setup ▴"}
+          </button>
+        </div>
+      )}
+
+      {!setupCollapsed && (
       <div className="fof-workbench">
         <section className="fof-panel">
           <div className="fof-panel-head">
-            <h2>Universe</h2>
+            <h2>Universe ({selected.size}/{assets.length})</h2>
             <div className="fof-quick-actions">
+              <input
+                type="search"
+                className="fof-search"
+                placeholder="Filter funds…"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
               <button
                 type="button"
                 className="fof-mini-btn"
                 onClick={() => setSelected(new Set(DEFAULT_SELECTED_IDS))}
                 title="Select all live funds plus S&P 500 and US Bonds"
               >
-                All funds + SPY/AGG
+                All + SPY/AGG
               </button>
               <button
                 type="button"
@@ -541,174 +737,76 @@ export function FundAnalysis() {
             <thead>
               <tr>
                 <th className="chk" />
-                <th>Fund</th>
+                <th>Fund / Strategy</th>
                 <th className="num" title="Empirical CAGR. Edit to override the optimizer assumption.">Return</th>
                 <th className="num" title="Empirical vol. Edit to override.">Vol</th>
-                <th className="num">Held</th>
-                <th className="num">Min</th>
+                <th className="num">Held ($)</th>
+                <th className="num">Min ($)</th>
                 <th className="num" title="Blank = uncapped">Cap</th>
-                <th className="num" title="Blank = no correlation cap">ρ</th>
+                <th className="num" title="Blank = no correlation cap">ρ cap</th>
               </tr>
             </thead>
             <tbody>
-              {assets.map((a) => {
-                const eff = effectiveMinInv(a);
-                const overridden = minInvOverrides[a.id] !== undefined && minInvOverrides[a.id] !== a.minInvestment;
-                const win = !resultStale ? result?.stats.find((s) => s.assetId === a.id) : undefined;
-                const cagr = win?.annualisedReturn ?? a.annualisedReturn;
-                const vol = win?.annualisedVol ?? a.annualisedVol;
-                const nMo = win?.nMonths ?? a.nMonths;
-                const cap = maxWeights[a.id] ?? 1;
-                const o = overrides[a.id];
-                const capDollars = cap * totalCapital;
-                const ticketBlocked = !!(
-                  respectMin &&
-                  selected.has(a.id) &&
-                  eff > 0 &&
-                  totalCapital > 0 &&
-                  capDollars + 0.5 < eff &&
-                  (currentInvestments[a.id] ?? 0) <= 0
-                );
-                const retOverridden = o?.annualisedReturn != null;
-                const volOverridden = o?.annualisedVol != null;
-                return (
-                  <tr key={a.id} style={selected.has(a.id) ? S.rowOn : S.rowOff}>
-                    <td className="chk">
-                      <input type="checkbox" checked={selected.has(a.id)} onChange={() => toggle(a.id)} />
-                    </td>
-                    <td>
-                      <div className="fund-name" style={{ color: ASSET_COLOR[a.id] }} title={a.name}>
-                        {SHORT_NAME[a.id] ?? a.name}
-                      </div>
-                      <div className="fund-meta">
-                        {a.strategy}
-                        {nMo ? ` · ${nMo} mo` : ""}
-                        {a.kind === "reference" ? " · index" : ""}
-                        {a.illiquid ? " · lockup" : ""}
-                        {a.docs?.map((d) => (
-                          <a key={d.url} href={d.url} target="_blank" rel="noopener noreferrer">
-                            {d.label}
-                          </a>
-                        ))}
-                      </div>
-                      {a.warning && <div className="fund-warn">{a.warning}</div>}
-                    </td>
-                    <td className="num">
-                      <PercentInput
-                        value={o?.annualisedReturn ?? cagr}
-                        placeholder={(cagr * 100).toFixed(1)}
-                        highlight={retOverridden ? "#fef3c7" : undefined}
-                        title={retOverridden ? `Override · empirical ${(cagr * 100).toFixed(1)}%` : "Empirical return. Edit to override."}
-                        onChange={(v) => {
-                          const next =
-                            v == null || Math.abs(v - cagr) < 0.0005 ? null : v;
-                          setOverride(a.id, { annualisedReturn: next });
-                        }}
-                      />
-                    </td>
-                    <td className="num">
-                      <PercentInput
-                        value={o?.annualisedVol ?? vol}
-                        placeholder={(vol * 100).toFixed(1)}
-                        highlight={volOverridden ? "#fef3c7" : undefined}
-                        title={volOverridden ? `Override · empirical ${(vol * 100).toFixed(1)}%` : "Empirical vol. Edit to override."}
-                        onChange={(v) => {
-                          const next =
-                            v == null || Math.abs(v - vol) < 0.0005 ? null : v;
-                          setOverride(a.id, { annualisedVol: next });
-                        }}
-                      />
-                    </td>
-                    <td className="num">
-                      <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 2 }}>
-                        <DollarInput
-                          value={currentInvestments[a.id] ?? 0}
-                          onChange={(v) => setCurrentInv(a.id, v)}
-                          width={104}
-                          highlight={(currentInvestments[a.id] ?? 0) > 0 ? "#dbeafe" : undefined}
-                          title={(currentInvestments[a.id] ?? 0) > 0
-                            ? `Currently invested — will be a floor if "no-sell" is on`
-                            : "Enter your current position, if any"}
-                        />
-                        {(currentInvestments[a.id] ?? 0) > 0 && noSell && totalCapital > 0 && (
-                          <span className="hint-mini">
-                            floor {PCT((currentInvestments[a.id]!) / totalCapital, 2)}
-                          </span>
-                        )}
-                      </div>
-                    </td>
-                    <td className="num">
-                      <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 2 }}>
-                        <div style={{ display: "flex", alignItems: "center", gap: 4, justifyContent: "flex-end" }}>
-                          <DollarInput
-                            value={eff}
-                            onChange={(v) => setMinInv(a.id, v)}
-                            width={104}
-                            highlight={overridden ? "#fef3c7" : undefined}
-                            title={overridden ? `Overridden from PDF default ${CURRENCY(a.minInvestment)}` : "PDF default"}
-                          />
-                          {overridden && (
-                            <button
-                              type="button"
-                              onClick={() => setMinInv(a.id, null)}
-                              title="Reset to PDF default"
-                              style={{ all: "unset", cursor: "pointer", color: "#64748b", fontSize: "0.8rem" }}
-                            >
-                              ↺
-                            </button>
-                          )}
-                        </div>
-                        {ticketBlocked ? (
-                          <span className="hint-mini hint-block" title="Cap is below this fund's minimum — excluded rather than a stub ticket.">
-                            excluded {CURRENCY(capDollars)} &lt; min
-                          </span>
-                        ) : respectMin && eff > 0 && totalCapital > 0 ? (
-                          <span className="hint-mini">
-                            ticket {PCT(eff / totalCapital, 2)}
-                          </span>
-                        ) : null}
-                      </div>
-                    </td>
-                    <td className="num">
-                      <PercentInput
-                        value={maxWeights[a.id] ?? null}
-                        placeholder="—"
-                        onChange={(v) => setMaxWeight(a.id, v)}
-                        max={1}
-                        title="Blank = uncapped"
-                      />
-                    </td>
-                    <td className="num">
-                      <PercentInput
-                        value={o?.correlationCap ?? null}
-                        placeholder="—"
-                        onChange={(v) => setOverride(a.id, { correlationCap: v })}
-                        max={1}
-                        title="Blank = no correlation cap"
-                      />
-                    </td>
-                  </tr>
-                );
-              })}
+              {hedgeFunds.length > 0 && (
+                <tr className="fof-group-row">
+                  <td colSpan={8}>Live Managers ({hedgeFunds.filter((a) => selected.has(a.id)).length}/{hedgeFunds.length} selected)</td>
+                </tr>
+              )}
+              {hedgeFunds.map(renderAssetRow)}
+              {refIndices.length > 0 && (
+                <tr className="fof-group-row">
+                  <td colSpan={8}>Reference Benchmarks &amp; Indices ({refIndices.filter((a) => selected.has(a.id)).length}/{refIndices.length} selected)</td>
+                </tr>
+              )}
+              {refIndices.map(renderAssetRow)}
             </tbody>
           </table>
           </div>
         </section>
 
         <section className="fof-panel">
-          <h2>Book</h2>
+          <h2>Book Configuration</h2>
 
-          <div className="fof-summary">
-            <div><span>Held</span><b>{CURRENCY(currentTotal)}</b></div>
-            <div><span>New</span><b>{CURRENCY(newCapital)}</b></div>
-            <div className="total"><span>Total</span><b>{CURRENCY(totalCapital)}</b></div>
+          <div className="fof-cap-hero">
+            <div className="fof-cap-hero-label">Total Portfolio Capital</div>
+            <div className="fof-cap-hero-val">{CURRENCY(totalCapital)}</div>
+            <div className="fof-cap-bar">
+              {heldPct > 0 && <div className="fof-cap-bar-held" style={{ width: `${heldPct}%` }} />}
+              {newPct > 0 && <div className="fof-cap-bar-new" style={{ width: `${newPct}%` }} />}
+            </div>
+            <div className="fof-cap-sub">
+              <span>● Held {CURRENCY(currentTotal)}</span>
+              <span>● New {CURRENCY(newCapital)}</span>
+            </div>
           </div>
 
           <label className="fof-field">
-            New capital ($)
-            <DollarInput value={newCapital} onChange={setNewCapital} width={240} />
+            New capital to deploy ($)
+            <DollarInput value={newCapital} onChange={setNewCapital} width={300} />
           </label>
 
+          <div className="fof-section-label">Optimization Objective</div>
+          <div className="fof-obj-grid">
+            {([
+              ["ir", "Max IR"],
+              ["sharpe", "Max Sharpe"],
+              ["sortino", "Max Sortino"],
+              ["risk_parity", "Risk Parity"],
+              ["min_dd", "Min DD"],
+              ["min_var", "Min Var"],
+            ] as const).map(([val, lab]) => (
+              <button
+                key={val}
+                type="button"
+                className={`fof-obj-pill${objective === val ? " active" : ""}`}
+                onClick={() => setObjective(val)}
+              >
+                {lab}
+              </button>
+            ))}
+          </div>
+
+          <div className="fof-section-label">Deployment Rules</div>
           <label className="fof-check" title="Optimizer only deploys new dollars; existing balances stay put.">
             <input
               type="checkbox"
@@ -739,21 +837,7 @@ export function FundAnalysis() {
             Re-apply GP management fees
           </label>
 
-          <label className="fof-field">
-            Objective
-            <select
-              value={objective}
-              onChange={(e) => setObjective(e.target.value as typeof objective)}
-            >
-              <option value="ir">Max IR vs benchmark</option>
-              <option value="sharpe">Max Sharpe</option>
-              <option value="sortino">Max Sortino</option>
-              <option value="risk_parity">Risk Parity (Equal Risk)</option>
-              <option value="min_dd">Min drawdown</option>
-              <option value="min_var">Min variance</option>
-            </select>
-          </label>
-
+          <div className="fof-section-label">Constraints &amp; Rates</div>
           <div className="fof-book-grid">
             <label className="fof-field">
               Max names
@@ -784,6 +868,7 @@ export function FundAnalysis() {
             </label>
           </div>
 
+          <div className="fof-section-label">Window &amp; Benchmark</div>
           <label className="fof-field">
             History window
             <select
@@ -824,14 +909,31 @@ export function FundAnalysis() {
           {selected.size < 2 && <p className="note">Pick at least 2 names.</p>}
         </section>
       </div>
+      )}
 
       {resultStale && (
         <div className="fof-warn">
-          Inputs changed since last run (window: {historyWindowStart ?? "all history"}, objective: {objective}). Click <b>Run</b> to refresh.
+          <span>
+            Inputs changed since last run (window: <b>{historyWindowStart ?? "all history"}</b>, objective: <b>{objective}</b>).
+          </span>
+          <button type="button" className="fof-mini-btn active" onClick={runOptimize} disabled={optimizeMutation.isPending}>
+            {optimizeMutation.isPending ? "Running…" : "Re-run now"}
+          </button>
+        </div>
+      )}
+      {!result && !optimizeMutation.isPending && !optimizeMutation.isError && (
+        <div className="fof-empty-cta">
+          <h3>Ready to optimize your personal Fund of Funds</h3>
+          <p>
+            Select managers above, enter any current positions or return overrides, pick an objective, and run the optimizer to view your Target Book, Risk Parity comparison, Efficient Frontier, Crisis Stress Tests, and Scratch Book.
+          </p>
+          <button type="button" className="fof-run" onClick={runOptimize} disabled={selected.size < 2}>
+            Run Optimizer · {selected.size} names
+          </button>
         </div>
       )}
       {result && (
-        <div style={resultStale || optimizeMutation.isPending ? { opacity: 0.55 } : undefined}>
+        <div style={resultStale || optimizeMutation.isPending ? { opacity: 0.55, transition: "opacity 150ms ease" } : undefined}>
         <ResultView
           result={result}
           assetById={assetById}
@@ -875,6 +977,8 @@ function Header({
   running,
   scanning,
   nAssets,
+  totalCapital,
+  stale,
 }: {
   asOf: string | undefined;
   onRun: () => void;
@@ -883,25 +987,33 @@ function Header({
   running: boolean;
   scanning: boolean;
   nAssets: number;
+  totalCapital: number;
+  stale: boolean;
 }) {
   return (
     <header className="fof-top">
-      <div style={{ display: "flex", alignItems: "flex-start", gap: 12 }}>
-        <a href="/" aria-label={BRAND.name}><BrandMark size={28} /></a>
+      <div className="fof-top-left">
+        <a href="/" aria-label={BRAND.name}><BrandMark size={30} /></a>
         <div>
           <a href="/">← {BRAND.name}</a>
-          <h1>FoF book</h1>
+          <h1>Personal FoF Workbench</h1>
           <div className="fof-meta">
-            Personal fund-of-funds workbench
-            {asOf ? ` · letters through ${asOf}` : ""}
+            Portfolio optimizer &amp; risk terminal
+            {asOf ? ` · data through ${asOf}` : ""}
           </div>
         </div>
       </div>
       <div className="fof-top-actions">
-        <button type="button" className="fof-run" style={{ width: "auto", marginTop: 0 }} onClick={onRun} disabled={!canRun || running}>
-          {running ? "Running…" : `Run · ${nAssets} names`}
+        <div className="fof-header-pill">
+          <span>Book</span> <b>{CURRENCY(totalCapital)}</b>
+          <span style={{ opacity: 0.4 }}>|</span>
+          <span>{nAssets} selected</span>
+        </div>
+        <button type="button" className="fof-run" onClick={onRun} disabled={!canRun || running}>
+          {stale && <span className="fof-stale-dot" title="Inputs changed since last run" />}
+          {running ? "Optimizing…" : `Run Optimizer`}
         </button>
-        <button type="button" onClick={onScan} disabled={!canRun || scanning} style={{ background: "transparent", color: "#d5e4f5", borderColor: "#3d5a78" }}>
+        <button type="button" className="fof-ghost-top" onClick={onScan} disabled={!canRun || scanning}>
           {scanning ? "Scanning…" : "Robustness"}
         </button>
       </div>
@@ -1051,6 +1163,13 @@ function ResultView({
   const capital = result.totalCapital;
   const hasCurrent = result.currentTotal > 0;
   const [copiedTicket, setCopiedTicket] = useState(false);
+  const [activeTab, setActiveTab] = useState<
+    "overview" | "charts" | "scratch" | "risk" | "robustness"
+  >("overview");
+
+  useEffect(() => {
+    if (isRobustnessRunning) setActiveTab("robustness");
+  }, [isRobustnessRunning]);
 
   // Live per-asset IR — seeded from the last optimize response, then
   // updated on-the-fly via /rescore-ir whenever the user changes a
@@ -1160,272 +1279,442 @@ function ResultView({
     }
   };
 
+  const rec = result.recommended ?? result.maxInformationRatio;
+  const benchShort = result.benchmarkName.split(" ")[0] || "bench";
+
   return (
     <>
-      <div className="fof-strip">
-        <span>Book <b>{CURRENCY(capital)}</b></span>
-        {hasCurrent && (
-          <span className="fof-muted">held {CURRENCY(result.currentTotal)} · new {CURRENCY(result.newCapital)}</span>
-        )}
-        <span>
-          {result.historyWindowStart ?? "all history"}
-          {result.scoreWindowStart && result.scoreWindowEnd
-            ? ` · overlap ${result.scoreWindowStart}–${result.scoreWindowEnd} (${result.scoreWindowMonths} mo)`
-            : ` · ${result.effectiveWindowMonths} mo`}
-        </span>
-        {result.recommended && (
-          <span>
-            {result.recommended.nNames} names
-            {result.recommended.effectiveN ? ` (eff. ${result.recommended.effectiveN.toFixed(1)})` : ""}
-            {result.recommended.diversificationRatio && result.recommended.diversificationRatio > 1.01
-              ? ` · div ${result.recommended.diversificationRatio.toFixed(2)}×`
-              : ""}
-            {result.recommended.cashWeight ? ` · cash ${PCT(result.recommended.cashWeight, 1)}` : ""}
-          </span>
-        )}
-        <span className="fof-muted">objective {objLabel(result.objective)}</span>
-      </div>
-      {result.windowNote && <p className="note" style={{ marginBottom: 12 }}>{result.windowNote}</p>}
-
-      {result.recommended && (
-        <section className="fof-panel" style={{ marginBottom: 14 }}>
-          <div className="fof-panel-head">
-            <h2>Target book · {objLabel(result.objective)}</h2>
-            <div className="fof-quick-actions">
-              <button type="button" className="fof-mini-btn" onClick={copyTradeTicket}>
-                {copiedTicket ? "Copied ✓" : "Copy trade ticket"}
-              </button>
+      {/* ── Hero KPI Ribbon ── */}
+      {rec && (
+        <div className="fof-kpi-ribbon">
+          <div className="fof-kpi-card good">
+            <div className="fof-kpi-label">Net CAGR</div>
+            <div className="fof-kpi-value" style={{ color: rec.annualisedReturn >= 0 ? "#059669" : "#dc2626" }}>
+              {PCT(rec.annualisedReturn)}
+            </div>
+            <div className="fof-kpi-sub">
+              {result.scoreWindowStart ?? "?"} → {result.scoreWindowEnd ?? "?"} ({result.scoreWindowMonths} mo)
             </div>
           </div>
-          <PortfolioCard
-            title=""
-            subtitle={`${result.scoreWindowStart ?? "?"} → ${result.scoreWindowEnd ?? "?"} (${result.scoreWindowMonths} mo)`}
-            portfolio={result.recommended}
-            totalCapital={result.totalCapital}
-            currentInv={result.currentInvestments}
-            assetById={assetById}
-            minInvOverrides={minInvOverrides}
-            accent="var(--brand-800)"
-          />
-          <FactorStrip portfolio={result.recommended} benchName={result.benchmarkName} />
-          {result.recommended.calendarYears && result.recommended.calendarYears.length > 0 && (
-            <div style={{ marginTop: 12 }}>
-              <div style={{ fontSize: "0.68rem", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.06em", color: "var(--ink-500)", marginBottom: 4 }}>
-                Calendar-year returns vs {result.benchmarkName.split(" ")[0]}
+          <div className="fof-kpi-card">
+            <div className="fof-kpi-label">Volatility (Ann.)</div>
+            <div className="fof-kpi-value">{PCT(rec.annualisedVol)}</div>
+            <div className="fof-kpi-sub">
+              {rec.diversificationRatio && rec.diversificationRatio > 1.01
+                ? `Div ratio ${rec.diversificationRatio.toFixed(2)}×`
+                : `${rec.nNames ?? 0} holdings`}
+            </div>
+          </div>
+          <div className="fof-kpi-card good">
+            <div className="fof-kpi-label">Sharpe Ratio</div>
+            <div className="fof-kpi-value">{rec.sharpe.toFixed(2)}</div>
+            <div className="fof-kpi-sub">RF {PCT(result.riskFreeRate, 1)}</div>
+          </div>
+          <div className="fof-kpi-card accent">
+            <div className="fof-kpi-label">Sortino Ratio</div>
+            <div className="fof-kpi-value">{rec.sortino !== 0 ? rec.sortino.toFixed(2) : "—"}</div>
+            <div className="fof-kpi-sub">
+              {rec.winRate != null ? `${PCT(rec.winRate, 0)} positive mo` : "downside-adjusted"}
+            </div>
+          </div>
+          <div className="fof-kpi-card">
+            <div className="fof-kpi-label">Info Ratio (vs {benchShort})</div>
+            <div className="fof-kpi-value" style={{ color: rec.informationRatio > 0 ? "#059669" : undefined }}>
+              {rec.informationRatio !== 0 ? rec.informationRatio.toFixed(2) : "—"}
+            </div>
+            <div className="fof-kpi-sub">
+              {rec.trackingError > 0 ? `TE ${PCT(rec.trackingError, 1)}` : objLabel(result.objective)}
+            </div>
+          </div>
+          <div className="fof-kpi-card risk">
+            <div className="fof-kpi-label">Max Drawdown</div>
+            <div className="fof-kpi-value" style={{ color: "#dc2626" }}>
+              {rec.maxDrawdown < -0.0001 ? PCT(rec.maxDrawdown) : "0.0%"}
+            </div>
+            <div className="fof-kpi-sub">
+              {rec.calmar != null ? `Calmar ${rec.calmar.toFixed(2)}` : `${rec.nNames ?? 0} names`}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {result.windowNote && <p className="note" style={{ marginBottom: 12 }}>{result.windowNote}</p>}
+
+      {/* ── Workspace Tabs ── */}
+      <nav className="fof-tabs" aria-label="Results workspace">
+        {([
+          ["overview", "Overview & Allocation"],
+          ["charts", "Charts & Frontier"],
+          ["scratch", "Scratch Book"],
+          ["risk", "Risk & Correlations"],
+          ["robustness", `Robustness & Drift${robustness ? " ✓" : ""}`],
+        ] as const).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            className={`fof-tab${activeTab === key ? " active" : ""}`}
+            onClick={() => setActiveTab(key)}
+          >
+            {label}
+          </button>
+        ))}
+      </nav>
+
+      {/* ── TAB 1: Overview & Allocation ── */}
+      {activeTab === "overview" && (
+        <>
+          {result.recommended && (
+            <section className="fof-panel" style={{ marginBottom: 16 }}>
+              <div className="fof-panel-head">
+                <h2>Target book · {objLabel(result.objective)}</h2>
+                <div className="fof-quick-actions">
+                  <button
+                    type="button"
+                    className="fof-mini-btn"
+                    onClick={() => setActiveTab("scratch")}
+                  >
+                    Tweak in Scratch Book →
+                  </button>
+                  <button type="button" className="fof-mini-btn active" onClick={copyTradeTicket}>
+                    {copiedTicket ? "Copied ✓" : "Copy trade ticket"}
+                  </button>
+                </div>
               </div>
-              <div className="fof-cal-grid">
-                {result.recommended.calendarYears.map((cy) => (
-                  <div key={cy.year} className="fof-cal-card">
-                    <div className="fof-cal-year">
-                      <span>{cy.year}</span>
-                      {cy.nMonths < 12 && <span>{cy.nMonths}m</span>}
-                    </div>
-                    <div className="fof-cal-ret" style={{ color: cy.portfolioReturn >= 0 ? "var(--ok-700, #059669)" : "var(--error-700, #dc2626)" }}>
-                      {cy.portfolioReturn >= 0 ? "+" : ""}{PCT(cy.portfolioReturn, 1)}
-                    </div>
-                    {cy.benchmarkReturn != null && (
-                      <div className="fof-cal-bench">
-                        bench {cy.benchmarkReturn >= 0 ? "+" : ""}{PCT(cy.benchmarkReturn, 1)}
-                        {cy.excessReturn != null && (
-                          <span style={{ color: cy.excessReturn >= 0 ? "#059669" : "#dc2626", fontWeight: 600 }}>
-                            {" "}({cy.excessReturn >= 0 ? "+" : ""}{PCT(cy.excessReturn, 1)})
-                          </span>
+              <AllocationVsRiskBar portfolio={result.recommended} assetById={assetById} />
+              <PortfolioCard
+                title=""
+                subtitle=""
+                portfolio={result.recommended}
+                totalCapital={result.totalCapital}
+                currentInv={result.currentInvestments}
+                assetById={assetById}
+                minInvOverrides={minInvOverrides}
+                accent="var(--brand-800)"
+                hideStats
+              />
+              <FactorStrip portfolio={result.recommended} benchName={result.benchmarkName} />
+              {result.recommended.calendarYears && result.recommended.calendarYears.length > 0 && (
+                <div style={{ marginTop: 14 }}>
+                  <div style={{ fontSize: "0.68rem", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.06em", color: "var(--ink-500)", marginBottom: 4 }}>
+                    Calendar-year returns vs {benchShort}
+                  </div>
+                  <div className="fof-cal-grid">
+                    {result.recommended.calendarYears.map((cy) => (
+                      <div key={cy.year} className={`fof-cal-card ${cy.portfolioReturn >= 0 ? "pos" : "neg"}`}>
+                        <div className="fof-cal-year">
+                          <span>{cy.year}</span>
+                          {cy.nMonths < 12 && <span>{cy.nMonths}m</span>}
+                        </div>
+                        <div className="fof-cal-ret" style={{ color: cy.portfolioReturn >= 0 ? "#059669" : "#dc2626" }}>
+                          {cy.portfolioReturn >= 0 ? "+" : ""}{PCT(cy.portfolioReturn, 1)}
+                        </div>
+                        {cy.benchmarkReturn != null && (
+                          <div className="fof-cal-bench">
+                            bench {cy.benchmarkReturn >= 0 ? "+" : ""}{PCT(cy.benchmarkReturn, 1)}
+                            {cy.excessReturn != null && (
+                              <span style={{ color: cy.excessReturn >= 0 ? "#059669" : "#dc2626", fontWeight: 700 }}>
+                                {" "}({cy.excessReturn >= 0 ? "+" : ""}{PCT(cy.excessReturn, 1)})
+                              </span>
+                            )}
+                          </div>
                         )}
                       </div>
-                    )}
+                    ))}
                   </div>
-                ))}
+                </div>
+              )}
+              {result.recommended.stress && result.recommended.stress.length > 0 && (
+                <div style={{ marginTop: 16 }}>
+                  <div style={{ fontSize: "0.68rem", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.06em", color: "var(--ink-500)", marginBottom: 6 }}>
+                    Crisis &amp; Stress Regimes
+                  </div>
+                  <table style={S.table}>
+                    <thead>
+                      <tr>
+                        <th style={S.th}>Stress window</th>
+                        <th style={S.thNum}>FoF</th>
+                        <th style={S.thNum}>{benchShort}</th>
+                        <th style={S.thNum}>Crisis alpha</th>
+                        <th style={S.thNum}>Max DD</th>
+                        <th style={S.th}>n</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {result.recommended.stress.map((s) => (
+                        <tr key={s.label}>
+                          <td style={{ ...S.td, fontWeight: 600 }}>{s.label}</td>
+                          <td style={{ ...S.tdNum, fontWeight: 650, color: (s.periodReturn ?? 0) < 0 ? "#dc2626" : "#059669" }}>
+                            {s.covered && s.periodReturn != null ? `${s.periodReturn >= 0 ? "+" : ""}${PCT(s.periodReturn)}` : "—"}
+                          </td>
+                          <td style={S.tdNumMuted}>
+                            {s.covered && s.benchmarkReturn != null ? `${s.benchmarkReturn >= 0 ? "+" : ""}${PCT(s.benchmarkReturn)}` : "—"}
+                          </td>
+                          <td style={{ ...S.tdNum, fontWeight: 650, color: (s.excessReturn ?? 0) >= 0 ? "#059669" : "#dc2626" }}>
+                            {s.covered && s.excessReturn != null ? `${s.excessReturn >= 0 ? "+" : ""}${PCT(s.excessReturn)}` : "—"}
+                          </td>
+                          <td style={{ ...S.tdNum, color: "#dc2626" }}>
+                            {s.covered && s.maxDrawdown != null ? PCT(s.maxDrawdown) : "—"}
+                          </td>
+                          <td style={S.td}>{s.covered ? `${s.nMonths} mo` : "gap"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          )}
+
+          <section className="fof-panel fof-books">
+            <h2>Same names, other objectives</h2>
+            <BookCompare result={result} assetById={assetById} />
+          </section>
+        </>
+      )}
+
+      {/* ── TAB 2: Charts & Frontier ── */}
+      {activeTab === "charts" && (
+        <>
+          <section className="fof-panel" style={{ marginBottom: 16 }}>
+            <h2>Efficient Frontier</h2>
+            <FrontierChart result={result} assetById={assetById} />
+          </section>
+
+          <div className="fof-charts">
+            <section className="fof-panel">
+              <div className="fof-panel-head">
+                <h2>Growth of $1 (Log Scale)</h2>
+                <label className="fof-check" style={{ margin: 0 }}>
+                  <input type="checkbox" checked={commonStartCharts} onChange={(e) => setCommonStartCharts(e.target.checked)} />
+                  Common start
+                </label>
               </div>
-            </div>
-          )}
-          {result.recommended.stress && result.recommended.stress.length > 0 && (
-            <table style={{ ...S.table, marginTop: 12 }}>
-              <thead>
-                <tr>
-                  <th style={S.th}>Stress window</th>
-                  <th style={S.thNum}>FoF</th>
-                  <th style={S.thNum}>{result.benchmarkName.split(" ")[0]}</th>
-                  <th style={S.thNum}>Crisis alpha</th>
-                  <th style={S.thNum}>Max DD</th>
-                  <th style={S.th}>n</th>
-                </tr>
-              </thead>
-              <tbody>
-                {result.recommended.stress.map((s) => (
-                  <tr key={s.label}>
-                    <td style={S.td}>{s.label}</td>
-                    <td style={{ ...S.tdNum, fontWeight: 600, color: (s.periodReturn ?? 0) < 0 ? "var(--error-700, #dc2626)" : "var(--ok-700, #059669)" }}>
-                      {s.covered && s.periodReturn != null ? `${s.periodReturn >= 0 ? "+" : ""}${PCT(s.periodReturn)}` : "—"}
-                    </td>
-                    <td style={S.tdNumMuted}>
-                      {s.covered && s.benchmarkReturn != null ? `${s.benchmarkReturn >= 0 ? "+" : ""}${PCT(s.benchmarkReturn)}` : "—"}
-                    </td>
-                    <td style={{ ...S.tdNum, fontWeight: 600, color: (s.excessReturn ?? 0) >= 0 ? "#059669" : "#dc2626" }}>
-                      {s.covered && s.excessReturn != null ? `${s.excessReturn >= 0 ? "+" : ""}${PCT(s.excessReturn)}` : "—"}
-                    </td>
-                    <td style={{ ...S.tdNum, color: "#dc2626" }}>
-                      {s.covered && s.maxDrawdown != null ? PCT(s.maxDrawdown) : "—"}
-                    </td>
-                    <td style={S.td}>{s.covered ? `${s.nMonths} mo` : "gap"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
+              <GrowthChart
+                series={result.assetSeries}
+                assetById={assetById}
+                commonStart={commonStartCharts}
+                windowStart={result.scoreWindowStart ?? null}
+                fof={result.recommendedSeries ?? null}
+                bench={result.benchmarkWindowSeries ?? null}
+              />
+            </section>
+            <section className="fof-panel">
+              <h2>Drawdown from Peak</h2>
+              <DrawdownChart
+                series={result.assetSeries}
+                assetById={assetById}
+                commonStart={commonStartCharts}
+                windowStart={result.scoreWindowStart ?? null}
+                fof={result.recommendedSeries ?? null}
+                bench={result.benchmarkWindowSeries ?? null}
+              />
+            </section>
+          </div>
+        </>
+      )}
+
+      {/* ── TAB 3: Scratch Book ── */}
+      {activeTab === "scratch" && (
+        <section className="fof-panel" style={{ marginBottom: 16 }}>
+          <h2>Scratch Book — Live Weight Sliders</h2>
+          <InteractiveBuilder
+            result={result}
+            assetById={assetById}
+            riskFreeRate={riskFreeRate}
+            respectMin={respectMin}
+            netOfFees={netOfFees}
+            overrides={overrides}
+            capital={capital}
+            minInvOverrides={minInvOverrides}
+            historyWindowStart={historyWindowStart}
+          />
         </section>
       )}
 
-      <section className="fof-panel fof-books">
-        <h2>Same names, other objectives</h2>
-        <BookCompare result={result} assetById={assetById} />
-      </section>
+      {/* ── TAB 4: Risk & Correlations ── */}
+      {activeTab === "risk" && (
+        <>
+          <section className="fof-panel" style={{ marginBottom: 16 }}>
+            <h2>Correlation Matrix (overlap n in cell)</h2>
+            <CorrelationMatrix result={result} assetById={assetById} />
+          </section>
 
-      <section className="fof-panel" style={{ marginBottom: 14 }}>
-        <h2>Frontier</h2>
-        <FrontierChart result={result} assetById={assetById} />
-      </section>
+          <section className="fof-panel" style={{ marginBottom: 16 }}>
+            <h2>
+              Name Stats {pendingIr ? "· updating IR…" : ""}
+            </h2>
+            <p className="note">
+              Book IR vs {result.benchmarkName}. Row IR vs the dropdown (factsheet default).
+            </p>
+            <div style={{ overflowX: "auto" }}>
+            <table style={S.table}>
+              <thead>
+                <tr>
+                  <th style={S.th}>Asset</th>
+                  <th style={S.thNum}>CAGR</th>
+                  <th style={S.thNum}>MVO μ</th>
+                  <th style={S.thNum}>σ (ann)</th>
+                  <th style={S.thNum}>Hist. Sharpe</th>
+                  <th style={S.th}>IR benchmark</th>
+                  <th style={S.thNum}>IR</th>
+                  <th style={S.thNum}>Tracking err.</th>
+                  <th style={S.thNum}>Max DD</th>
+                  <th style={S.thNum}>Months</th>
+                </tr>
+              </thead>
+              <tbody>
+                {result.stats.map((s) => {
+                  const sharpe =
+                    s.annualisedVol > 0 ? (s.annualisedReturn - result.riskFreeRate) / s.annualisedVol : 0;
+                  const mvoMu = s.shrunkReturn ?? s.empiricalReturn;
+                  const seriesForAsset = result.assetSeries.find((x) => x.assetId === s.assetId);
+                  const ir = liveIr[s.assetId] ?? {
+                    informationRatio: s.informationRatio,
+                    trackingError: s.trackingError,
+                    benchmarkAssetId: s.benchmarkAssetId,
+                    benchmarkName: s.benchmarkName,
+                  };
+                  const isBench = s.assetId === ir.benchmarkAssetId;
+                  return (
+                    <tr key={s.assetId}>
+                      <td style={{ ...S.td, fontWeight: 600 }}>
+                        <span className="fof-dot" style={{ display: "inline-block", marginRight: 7, background: ASSET_COLOR[s.assetId] ?? "#64748b", verticalAlign: "middle", marginTop: 0 }} />
+                        {assetById[s.assetId]?.name ?? s.assetId}
+                      </td>
+                      <td style={S.tdNum}>{PCT(s.annualisedReturn)}</td>
+                      <td style={S.tdNum} title="Short-track shrunk arithmetic μ used in the optimizer">{PCT(mvoMu)}</td>
+                      <td style={S.tdNum}>{PCT(s.annualisedVol)}</td>
+                      <td style={S.tdNum}>{sharpe.toFixed(2)}</td>
+                      <td style={S.td}>
+                        <select
+                          value={perAssetBenchmarks[s.assetId] ?? ir.benchmarkAssetId}
+                          onChange={(e) => setPerAssetBenchmark(s.assetId, e.target.value)}
+                          style={{ ...S.input, fontSize: "0.7rem", padding: "3px 6px" }}
+                        >
+                          {assets.map((a) => (
+                            <option key={a.id} value={a.id} disabled={a.id === s.assetId}>
+                              {a.name}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+                      <td style={{ ...S.tdNum, color: !isBench && ir.informationRatio > 0 ? "#059669" : (ir.informationRatio < 0 ? "#dc2626" : "#94a3b8"), fontWeight: 600, transition: "color 0.15s" }}>
+                        {isBench ? "—" : (ir.informationRatio !== 0 ? ir.informationRatio.toFixed(2) : "—")}
+                      </td>
+                      <td style={S.tdNum}>{isBench ? "—" : (ir.trackingError > 0 ? PCT(ir.trackingError) : "—")}</td>
+                      <td style={{ ...S.tdNum, color: "#dc2626" }}>{PCT(seriesForAsset?.maxDrawdown ?? 0)}</td>
+                      <td style={S.tdNum}>{s.nMonths}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+            </div>
+          </section>
+        </>
+      )}
 
-      <RobustnessCard
-        data={robustness}
-        assetById={assetById}
-        onRun={onRunRobustness}
-        isRunning={isRobustnessRunning}
-        error={robustnessError}
-        heldAssetIds={new Set(
-          Object.entries(result.currentInvestments)
-            .filter(([, v]) => v > 0)
-            .map(([id]) => id),
-        )}
-      />
-
-      <ManagerDriftCard
-        assets={assets}
-        historyWindowStart={historyWindowStart}
-        perAssetBenchmarks={perAssetBenchmarks}
-        riskFreeRate={riskFreeRate}
-      />
-
-      <div className="fof-charts">
-        <section className="fof-panel">
-          <h2>Growth of $1</h2>
-          <label className="fof-check">
-            <input type="checkbox" checked={commonStartCharts} onChange={(e) => setCommonStartCharts(e.target.checked)} />
-            Common start
-          </label>
-          <GrowthChart
-            series={result.assetSeries}
+      {/* ── TAB 5: Robustness & Drift ── */}
+      {activeTab === "robustness" && (
+        <>
+          <RobustnessCard
+            data={robustness}
             assetById={assetById}
-            commonStart={commonStartCharts}
-            windowStart={result.scoreWindowStart ?? null}
-            fof={result.recommendedSeries ?? null}
-            bench={result.benchmarkWindowSeries ?? null}
+            onRun={onRunRobustness}
+            isRunning={isRobustnessRunning}
+            error={robustnessError}
+            heldAssetIds={new Set(
+              Object.entries(result.currentInvestments)
+                .filter(([, v]) => v > 0)
+                .map(([id]) => id),
+            )}
           />
-        </section>
-        <section className="fof-panel">
-          <h2>Drawdown</h2>
-          <DrawdownChart
-            series={result.assetSeries}
-            assetById={assetById}
-            commonStart={commonStartCharts}
-            windowStart={result.scoreWindowStart ?? null}
-            fof={result.recommendedSeries ?? null}
-            bench={result.benchmarkWindowSeries ?? null}
+
+          <ManagerDriftCard
+            assets={assets}
+            historyWindowStart={historyWindowStart}
+            perAssetBenchmarks={perAssetBenchmarks}
+            riskFreeRate={riskFreeRate}
           />
-        </section>
+        </>
+      )}
+    </>
+  );
+}
+
+function AllocationVsRiskBar({
+  portfolio,
+  assetById,
+}: {
+  portfolio: PortfolioPoint;
+  assetById: Record<string, FundAsset>;
+}) {
+  const capRows = Object.entries(portfolio.weights)
+    .filter(([, w]) => w > 0.005)
+    .sort((a, b) => b[1] - a[1]);
+  const rcRows = Object.entries(portfolio.riskContributions ?? {})
+    .filter(([, r]) => r > 0.005)
+    .sort((a, b) => b[1] - a[1]);
+  if (!capRows.length) return null;
+
+  return (
+    <div className="fof-stack-wrap">
+      <div>
+        <div className="fof-stack-title">
+          <span>Capital Allocation</span>
+          <span>{capRows.length} sleeve{capRows.length === 1 ? "" : "s"}</span>
+        </div>
+        <div className="fof-stack-bar">
+          {capRows.map(([id, w]) => (
+            <div
+              key={id}
+              className="fof-stack-seg"
+              style={{ width: `${w * 100}%`, background: ASSET_COLOR[id] ?? "#475569" }}
+              title={`${SHORT_NAME[id] ?? assetById[id]?.name ?? id}: ${PCT(w, 1)} capital`}
+            >
+              {w >= 0.09 ? `${SHORT_NAME[id] ?? id} ${(w * 100).toFixed(0)}%` : ""}
+            </div>
+          ))}
+        </div>
+        <div className="fof-stack-legend">
+          {capRows.map(([id, w]) => (
+            <span key={id} className="fof-legend-item">
+              <span className="fof-legend-swatch" style={{ background: ASSET_COLOR[id] ?? "#475569", height: 8, width: 8, borderRadius: 99 }} />
+              {SHORT_NAME[id] ?? id} <b>{PCT(w, 1)}</b>
+            </span>
+          ))}
+        </div>
       </div>
 
-
-
-      <section className="fof-panel" style={{ marginBottom: 14 }}>
-        <h2>Scratch book</h2>
-        <InteractiveBuilder
-          result={result}
-          assetById={assetById}
-          riskFreeRate={riskFreeRate}
-          respectMin={respectMin}
-          netOfFees={netOfFees}
-          overrides={overrides}
-          capital={capital}
-          minInvOverrides={minInvOverrides}
-          historyWindowStart={historyWindowStart}
-        />
-      </section>
-
-      <section className="fof-panel" style={{ marginBottom: 14 }}>
-        <h2>Correlation (overlap n in cell)</h2>
-        <CorrelationMatrix result={result} assetById={assetById} />
-      </section>
-
-      <section className="fof-panel" style={{ marginBottom: 14 }}>
-        <h2>
-          Name stats {pendingIr ? "· IR…" : ""}
-        </h2>
-        <p className="note">
-          Book IR vs {result.benchmarkName}. Row IR vs the dropdown (factsheet default).
-        </p>
-        <table style={S.table}>
-          <thead>
-            <tr>
-              <th style={S.th}>Asset</th>
-              <th style={S.thNum}>CAGR</th>
-              <th style={S.thNum}>MVO μ</th>
-              <th style={S.thNum}>σ (ann)</th>
-              <th style={S.thNum}>Hist. Sharpe</th>
-              <th style={S.th}>IR benchmark</th>
-              <th style={S.thNum}>IR</th>
-              <th style={S.thNum}>Tracking err.</th>
-              <th style={S.thNum}>Max DD</th>
-              <th style={S.thNum}>Months</th>
-            </tr>
-          </thead>
-          <tbody>
-            {result.stats.map((s) => {
-              const sharpe =
-                s.annualisedVol > 0 ? (s.annualisedReturn - result.riskFreeRate) / s.annualisedVol : 0;
-              const mvoMu = s.shrunkReturn ?? s.empiricalReturn;
-              const seriesForAsset = result.assetSeries.find((x) => x.assetId === s.assetId);
-              // Use the LIVE IR row (updated on-the-fly via /rescore-ir)
-              // rather than the frozen server value from the last optimize.
-              const ir = liveIr[s.assetId] ?? {
-                informationRatio: s.informationRatio,
-                trackingError: s.trackingError,
-                benchmarkAssetId: s.benchmarkAssetId,
-                benchmarkName: s.benchmarkName,
-              };
-              const isBench = s.assetId === ir.benchmarkAssetId;
-              return (
-                <tr key={s.assetId}>
-                  <td style={S.td}>{assetById[s.assetId]?.name ?? s.assetId}</td>
-                  <td style={S.tdNum}>{PCT(s.annualisedReturn)}</td>
-                  <td style={S.tdNum} title="Short-track shrunk arithmetic μ used in the optimizer">{PCT(mvoMu)}</td>
-                  <td style={S.tdNum}>{PCT(s.annualisedVol)}</td>
-                  <td style={S.tdNum}>{sharpe.toFixed(2)}</td>
-                  <td style={S.td}>
-                    <select
-                      value={perAssetBenchmarks[s.assetId] ?? ir.benchmarkAssetId}
-                      onChange={(e) => setPerAssetBenchmark(s.assetId, e.target.value)}
-                      style={{ ...S.input, fontSize: "0.7rem", padding: "3px 6px" }}
-                    >
-                      {assets.map((a) => (
-                        <option key={a.id} value={a.id} disabled={a.id === s.assetId}>
-                          {a.name}
-                        </option>
-                      ))}
-                    </select>
-                  </td>
-                  <td style={{ ...S.tdNum, color: !isBench && ir.informationRatio > 0 ? "#059669" : (ir.informationRatio < 0 ? "#dc2626" : "#94a3b8"), fontWeight: 600, transition: "color 0.15s" }}>
-                    {isBench ? "—" : (ir.informationRatio !== 0 ? ir.informationRatio.toFixed(2) : "—")}
-                  </td>
-                  <td style={S.tdNum}>{isBench ? "—" : (ir.trackingError > 0 ? PCT(ir.trackingError) : "—")}</td>
-                  <td style={{ ...S.tdNum, color: "#dc2626" }}>{PCT(seriesForAsset?.maxDrawdown ?? 0)}</td>
-                  <td style={S.tdNum}>{s.nMonths}</td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </section>
-    </>
+      {rcRows.length > 0 && (
+        <div>
+          <div className="fof-stack-title">
+            <span>Risk Contribution (% of Variance)</span>
+            <span>{portfolio.effectiveN ? `Eff. N ${portfolio.effectiveN.toFixed(1)}` : ""}</span>
+          </div>
+          <div className="fof-stack-bar">
+            {rcRows.map(([id, r]) => (
+              <div
+                key={id}
+                className="fof-stack-seg"
+                style={{ width: `${r * 100}%`, background: ASSET_COLOR[id] ?? "#475569" }}
+                title={`${SHORT_NAME[id] ?? assetById[id]?.name ?? id}: ${PCT(r, 1)} of portfolio risk`}
+              >
+                {r >= 0.09 ? `${SHORT_NAME[id] ?? id} ${(r * 100).toFixed(0)}%` : ""}
+              </div>
+            ))}
+          </div>
+          <div className="fof-stack-legend">
+            {rcRows.map(([id, r]) => (
+              <span key={id} className="fof-legend-item">
+                <span className="fof-legend-swatch" style={{ background: ASSET_COLOR[id] ?? "#475569", height: 8, width: 8, borderRadius: 99 }} />
+                {SHORT_NAME[id] ?? id} <b>{PCT(r, 1)}</b>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -1729,7 +2018,7 @@ function RollingStatsChart({ data }: { data: RollingStatsResponse }) {
 
   return (
     <div>
-      <svg width={W} height={H} style={{ background: "#fafbfc", cursor: "crosshair" }}
+      <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", height: "auto", display: "block", background: "#fafbfc", borderRadius: 6, cursor: "crosshair" }}
         onMouseMove={onMove} onMouseLeave={() => setHover(null)}>
         {/* Left y-axis grid + labels */}
         {[-0.2, -0.1, 0, 0.1, 0.2, 0.3, 0.4, 0.5].filter((v) => v >= leftMin && v <= leftMax).map((v) => (
@@ -2160,6 +2449,7 @@ function PortfolioCard({
   assetById,
   minInvOverrides,
   accent,
+  hideStats = false,
 }: {
   title: string;
   subtitle: string;
@@ -2169,6 +2459,7 @@ function PortfolioCard({
   assetById: Record<string, FundAsset>;
   minInvOverrides: Record<string, number>;
   accent: string;
+  hideStats?: boolean;
 }) {
   // Show every asset that either has an allocation OR has a current position
   // — so users can see "Sell $X" as a clear delta on funds they hold today.
@@ -2193,6 +2484,7 @@ function PortfolioCard({
     <section style={{ marginBottom: 0 }}>
       {title ? <h2 style={{ ...S.h2, color: accent }}>{title}</h2> : null}
       {subtitle ? <p className="note">{subtitle}</p> : null}
+      {!hideStats && (
       <div style={S.statGridWide}>
         <Stat label="Return" value={PCT(portfolio.annualisedReturn)} />
         <Stat label="Vol" value={PCT(portfolio.annualisedVol)} />
@@ -2201,6 +2493,7 @@ function PortfolioCard({
         <Stat label="IR" value={portfolio.informationRatio !== 0 ? portfolio.informationRatio.toFixed(2) : "—"} />
         <Stat label="Max DD" value={portfolio.maxDrawdown < -0.0001 ? PCT(portfolio.maxDrawdown) : "0.0%"} />
       </div>
+      )}
       <table style={S.table}>
         <thead>
           <tr>
@@ -2333,7 +2626,7 @@ function FrontierChart({
 
   return (
     <div style={{ overflowX: "auto", position: "relative" }}>
-      <svg width={W} height={H} style={{ display: "block", background: "#fafbfc" }} onMouseLeave={() => setHover(null)}>
+      <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", height: "auto", display: "block", background: "#fafbfc", borderRadius: 6 }} onMouseLeave={() => setHover(null)}>
         {volTicks.map((v) => (
           <g key={`gx${v}`}>
             <line x1={x(v)} y1={P.top} x2={x(v)} y2={P.top + ih} stroke="#e2e8f0" strokeWidth={1} />
@@ -2506,9 +2799,8 @@ function GrowthChart({
   return (
     <div style={{ overflowX: "auto" }}>
       <svg
-        width={W}
-        height={H}
-        style={{ display: "block", background: "#fafbfc", cursor: "crosshair" }}
+        viewBox={`0 0 ${W} ${H}`}
+        style={{ width: "100%", height: "auto", display: "block", background: "#fafbfc", borderRadius: 6, cursor: "crosshair" }}
         onMouseMove={onMove}
         onMouseLeave={() => setHoverMonth(null)}
       >
@@ -2689,9 +2981,8 @@ function DrawdownChart({
   return (
     <div style={{ overflowX: "auto" }}>
       <svg
-        width={W}
-        height={H}
-        style={{ display: "block", background: "#fafbfc", cursor: "crosshair" }}
+        viewBox={`0 0 ${W} ${H}`}
+        style={{ width: "100%", height: "auto", display: "block", background: "#fafbfc", borderRadius: 6, cursor: "crosshair" }}
         onMouseMove={onMove}
         onMouseLeave={() => setHoverMonth(null)}
       >
@@ -3091,9 +3382,8 @@ function CustomEquityChart({ response }: { response: CustomPortfolioResponse }) 
         )}
       </div>
       <svg
-        width={W}
-        height={totalH}
-        style={{ display: "block", background: "#fafbfc", borderRadius: 4, cursor: "crosshair" }}
+        viewBox={`0 0 ${W} ${totalH}`}
+        style={{ width: "100%", height: "auto", display: "block", background: "#fafbfc", borderRadius: 6, cursor: "crosshair" }}
         onMouseMove={onMove}
         onMouseLeave={() => setHover(null)}
       >
