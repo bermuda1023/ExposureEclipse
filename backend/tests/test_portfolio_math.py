@@ -501,3 +501,66 @@ def test_custom_portfolio_cash_does_not_500_and_drops_stub() -> None:
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["portfolio"]["weights"].get("gator", 0.0) < 1e-6
+
+
+def test_militia_catalog_stats_match_tearsheet() -> None:
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    c = TestClient(app)
+    r = c.get("/api/fund-analysis/assets")
+    assert r.status_code == 200, r.text
+    militia = next(a for a in r.json()["assets"] if a["id"] == "militia")
+    assert militia["nMonths"] == 70
+    assert abs(militia["annualisedReturn"] - 0.4972) < 0.002
+    assert abs(militia["annualisedVol"] - 0.1892) < 0.002
+
+
+def test_risk_contributions_and_risk_parity() -> None:
+    from app.services.portfolio_math import (
+        compute_risk_parity_portfolio,
+        risk_contributions,
+    )
+
+    months = _long_months()
+    # Low-vol vs high-vol uncorrelated-ish assets
+    sa = _series("low_vol", {m: r * 0.5 for m, r in months.items()})
+    sb = _series("high_vol", {m: r * 2.5 * (-1 if int(m[-2:]) % 3 == 0 else 1) for m, r in months.items()})
+    series = {"low_vol": sa, "high_vol": sb}
+    stats = {k: compute_asset_stats(v) for k, v in series.items()}
+    rho, _ = correlation_matrix(series)
+
+    rp = compute_risk_parity_portfolio(
+        stats=stats,
+        rho=rho,
+        series_by_id=series,
+        total_capital=1_000_000,
+        min_investment_dollars={"low_vol": 0, "high_vol": 0},
+    )
+    # Low-vol asset must get materially higher capital weight than high-vol asset
+    assert rp.weights["low_vol"] > rp.weights["high_vol"]
+    rc, div_ratio, eff_n = risk_contributions(rp.weights, stats, rho)
+    assert abs(sum(rc.values()) - 1.0) < 1e-6
+    assert abs(rc["low_vol"] - rc["high_vol"]) < 0.05
+    assert div_ratio >= 1.0
+    assert eff_n > 1.0
+
+
+def test_custom_portfolio_preserves_fof_fee_with_min_investment() -> None:
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    c = TestClient(app)
+    base_req = {
+        "weights": {"gator": 0.5, "militia": 0.5},
+        "totalCapital": 2_000_000,
+        "respectMinInvestment": True,
+        "riskFreeRate": 0.04,
+    }
+    no_fee = c.post("/api/fund-analysis/custom", json={**base_req, "fofFee": 0.0}).json()
+    with_fee = c.post("/api/fund-analysis/custom", json={**base_req, "fofFee": 0.02}).json()
+    # 2% annual FoF fee must meaningfully lower annualized return even when respectMinInvestment=True
+    assert with_fee["portfolio"]["annualisedReturn"] < no_fee["portfolio"]["annualisedReturn"] - 0.015
+    assert len(no_fee["portfolio"]["calendarYears"]) >= 4
+    assert sum(no_fee["portfolio"]["riskContributions"].values()) > 0.99
+

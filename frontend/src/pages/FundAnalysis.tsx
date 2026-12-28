@@ -91,6 +91,9 @@ const DEFAULT_PER_ASSET_BENCHMARKS: Record<string, string> = {
   // ADAR1 deck benches vs S&P 500 TR and XBI; SPY is the closest
   // index we carry (XBI is not in the catalog).
   adar1: "spy",
+  // Militia Capital tear sheet benches vs S&P 500 and Russell 2000;
+  // S&P 500 TR was their performance hurdle through 2025.
+  militia: "spy",
 };
 
 const CURRENCY = (v: number) =>
@@ -112,6 +115,7 @@ const ASSET_COLOR: Record<string, string> = {
   orbis_balanced: "#c026d3",
   blue_outlier: "#0369a1",
   adar1: "#0d9488",
+  militia: "#991b1b",
   cash: "#64748b",
   spy: "#64748b",
   agg: "#a3a3a3",
@@ -130,22 +134,43 @@ const SHORT_NAME: Record<string, string> = {
   orbis_balanced: "Orbis Balanced",
   blue_outlier: "Blue Outlier",
   adar1: "ADAR1",
+  militia: "Militia",
   cash: "Cash",
   spy: "S&P 500",
   agg: "US Bonds",
 };
 
-const FOF_STORE = "perilvista.fof.v1";
+const DEFAULT_SELECTED_IDS = [
+  "gator", "bireme", "upslope", "primary_commodity", "cedar_creek",
+  "cas_sosin", "alluvial", "contrarius", "orbis_equity", "orbis_balanced",
+  "blue_outlier", "adar1", "militia",
+  "spy", "agg",
+];
+
+const FOF_STORE_V2 = "perilvista.fof.v2";
+const FOF_STORE_V1 = "perilvista.fof.v1";
 function loadFofStore(): Record<string, unknown> {
   try {
-    return JSON.parse(localStorage.getItem(FOF_STORE) || "{}") as Record<string, unknown>;
+    const rawV2 = localStorage.getItem(FOF_STORE_V2);
+    if (rawV2) return JSON.parse(rawV2) as Record<string, unknown>;
+    // One-time migration from v1: preserve user's holdings & capital, and
+    // auto-include newly added Militia Capital so it's immediately visible.
+    const rawV1 = localStorage.getItem(FOF_STORE_V1);
+    if (rawV1) {
+      const v1 = JSON.parse(rawV1) as Record<string, unknown>;
+      if (Array.isArray(v1.selected) && !v1.selected.includes("militia")) {
+        v1.selected = [...v1.selected, "militia"];
+      }
+      return v1;
+    }
+    return {};
   } catch {
     return {};
   }
 }
 
 export function FundAnalysis() {
-  const stored = loadFofStore();
+  const stored = useMemo(() => loadFofStore(), []);
   // Default: live managers + SPY + AGG. HFRX / R2K / RMC / MDY are
   // available in the catalog + benchmark dropdown but unchecked so the
   // asset picker stays readable.
@@ -153,12 +178,7 @@ export function FundAnalysis() {
     () => {
       const s = stored.selected;
       if (Array.isArray(s) && s.length) return new Set(s as string[]);
-      return new Set([
-        "gator", "bireme", "upslope", "primary_commodity", "cedar_creek",
-        "cas_sosin", "alluvial", "contrarius", "orbis_equity", "orbis_balanced",
-        "blue_outlier", "adar1",
-        "spy", "agg",
-      ]);
+      return new Set(DEFAULT_SELECTED_IDS);
     },
   );
   const [newCapital, setNewCapital] = useState<number>(
@@ -169,29 +189,77 @@ export function FundAnalysis() {
       ? stored.currentInvestments as Record<string, number>
       : {}),
   );
-  const [noSell, setNoSell] = useState<boolean>(false);
+  const [noSell, setNoSell] = useState<boolean>(
+    () => (typeof stored.noSell === "boolean" ? stored.noSell : false),
+  );
   // Default: only allocate NEW capital; leave current holdings fixed (personal use).
-  const [allocateNewOnly, setAllocateNewOnly] = useState<boolean>(true);
+  const [allocateNewOnly, setAllocateNewOnly] = useState<boolean>(
+    () => (typeof stored.allocateNewOnly === "boolean" ? stored.allocateNewOnly : true),
+  );
   const [netOfFees, setNetOfFees] = useState<boolean>(false);
-  const [fofFee, setFofFee] = useState<number>(0);
-  const [maxNames, setMaxNames] = useState<number>(8);
-  const [maxIlliquid, setMaxIlliquid] = useState<number>(1);
-  const [allowCash, setAllowCash] = useState<boolean>(true);
-  const [objective, setObjective] = useState<"sharpe" | "sortino" | "ir" | "min_dd" | "min_var">("ir");
+  const [fofFee, setFofFee] = useState<number>(
+    () => (typeof stored.fofFee === "number" ? stored.fofFee : 0),
+  );
+  const [maxNames, setMaxNames] = useState<number>(
+    () => (typeof stored.maxNames === "number" ? stored.maxNames : 8),
+  );
+  const [maxIlliquid, setMaxIlliquid] = useState<number>(
+    () => (typeof stored.maxIlliquid === "number" ? stored.maxIlliquid : 1),
+  );
+  const [allowCash, setAllowCash] = useState<boolean>(
+    () => (typeof stored.allowCash === "boolean" ? stored.allowCash : true),
+  );
+  const [objective, setObjective] = useState<
+    "sharpe" | "sortino" | "ir" | "risk_parity" | "min_dd" | "min_var"
+  >(
+    () => {
+      const o = stored.objective;
+      if (o === "sharpe" || o === "sortino" || o === "ir" || o === "risk_parity" || o === "min_dd" || o === "min_var") {
+        return o;
+      }
+      return "ir";
+    },
+  );
   const [commonStartCharts, setCommonStartCharts] = useState<boolean>(true);
-  const [historyWindow, setHistoryWindow] = useState<string | null>(null);   // null = all
+  const [historyWindow, setHistoryWindow] = useState<string | null>(
+    () => (typeof stored.historyWindow === "string" || stored.historyWindow === null
+      ? (stored.historyWindow as string | null)
+      : null),
+  );
   const [customWindowMonth, setCustomWindowMonth] = useState<string>("2019-01");
-  const [benchmarkAssetId, setBenchmarkAssetId] = useState<string>("spy");
+  const [benchmarkAssetId, setBenchmarkAssetId] = useState<string>(
+    () => (typeof stored.benchmarkAssetId === "string" ? stored.benchmarkAssetId : "spy"),
+  );
   const [perAssetBenchmarks, setPerAssetBenchmarks] = useState<Record<string, string>>(
-    { ...DEFAULT_PER_ASSET_BENCHMARKS },
+    () => ({
+      ...DEFAULT_PER_ASSET_BENCHMARKS,
+      ...(stored.perAssetBenchmarks && typeof stored.perAssetBenchmarks === "object"
+        ? (stored.perAssetBenchmarks as Record<string, string>)
+        : {}),
+    }),
   );
-  const [riskFreeRate, setRiskFreeRate] = useState<number>(0.04);
-  const [respectMin, setRespectMin] = useState<boolean>(true);
-  const [overrides, setOverrides] = useState<Record<string, AssumptionOverrideIn>>(DEFAULT_OVERRIDES);
-  const [maxWeights, setMaxWeights] = useState<Record<string, number>>(() =>
-    Object.fromEntries(DEFAULT_MAX_WEIGHTS.map((m) => [m.assetId, m.maxWeight])),
+  const [riskFreeRate, setRiskFreeRate] = useState<number>(
+    () => (typeof stored.riskFreeRate === "number" ? stored.riskFreeRate : 0.04),
   );
-  const [minInvOverrides, setMinInvOverrides] = useState<Record<string, number>>({});
+  const [respectMin, setRespectMin] = useState<boolean>(
+    () => (typeof stored.respectMin === "boolean" ? stored.respectMin : true),
+  );
+  const [overrides, setOverrides] = useState<Record<string, AssumptionOverrideIn>>(
+    () => (stored.overrides && typeof stored.overrides === "object"
+      ? (stored.overrides as Record<string, AssumptionOverrideIn>)
+      : DEFAULT_OVERRIDES),
+  );
+  const [maxWeights, setMaxWeights] = useState<Record<string, number>>(
+    () => (stored.maxWeights && typeof stored.maxWeights === "object"
+      ? (stored.maxWeights as Record<string, number>)
+      : Object.fromEntries(DEFAULT_MAX_WEIGHTS.map((m) => [m.assetId, m.maxWeight]))),
+  );
+  const [minInvOverrides, setMinInvOverrides] = useState<Record<string, number>>(
+    () => (stored.minInvOverrides && typeof stored.minInvOverrides === "object"
+      ? (stored.minInvOverrides as Record<string, number>)
+      : {}),
+  );
+  const [lastRunSig, setLastRunSig] = useState<string | null>(null);
 
   const currentTotal = Object.values(currentInvestments).reduce((a, b) => a + b, 0);
   const totalCapital = currentTotal + newCapital;
@@ -235,6 +303,7 @@ export function FundAnalysis() {
 
   const runOptimize = () => {
     robustnessMutation.reset();
+    setLastRunSig(currentSig);
     optimizeMutation.mutate({
       assetIds: [...selected],
       newCapital,
@@ -339,28 +408,75 @@ export function FundAnalysis() {
         ? commonStartOfSelected
         : historyWindow;
 
+  const currentSig = useMemo(
+    () =>
+      JSON.stringify({
+        selected: [...selected].sort(),
+        newCapital,
+        currentInvestments,
+        noSell,
+        allocateNewOnly,
+        netOfFees,
+        fofFee,
+        maxNames,
+        maxIlliquid,
+        allowCash,
+        objective,
+        historyWindowStart,
+        benchmarkAssetId,
+        riskFreeRate,
+        respectMin,
+        overrides,
+        maxWeights,
+        minInvOverrides,
+      }),
+    [
+      selected, newCapital, currentInvestments, noSell, allocateNewOnly,
+      netOfFees, fofFee, maxNames, maxIlliquid, allowCash, objective,
+      historyWindowStart, benchmarkAssetId, riskFreeRate, respectMin,
+      overrides, maxWeights, minInvOverrides,
+    ],
+  );
+
   useEffect(() => {
     const payload = {
       selected: [...selected],
       newCapital,
       currentInvestments,
+      noSell,
+      allocateNewOnly,
       objective,
       fofFee,
       maxNames,
       maxIlliquid,
       allowCash,
       historyWindow,
+      benchmarkAssetId,
+      perAssetBenchmarks,
+      riskFreeRate,
+      respectMin,
+      overrides,
+      maxWeights,
+      minInvOverrides,
     };
     try {
-      localStorage.setItem("perilvista.fof.v1", JSON.stringify(payload));
+      localStorage.setItem(FOF_STORE_V2, JSON.stringify(payload));
     } catch {
       /* ignore quota */
     }
-  }, [selected, newCapital, currentInvestments, objective, fofFee, maxNames, maxIlliquid, allowCash, historyWindow]);
+  }, [
+    selected, newCapital, currentInvestments, noSell, allocateNewOnly,
+    objective, fofFee, maxNames, maxIlliquid, allowCash, historyWindow,
+    benchmarkAssetId, perAssetBenchmarks, riskFreeRate, respectMin,
+    overrides, maxWeights, minInvOverrides,
+  ]);
 
   const result = optimizeMutation.data;
   const resultStale = !!(
-    result && (result.historyWindowStart ?? null) !== (historyWindowStart ?? null)
+    result && (
+      (result.historyWindowStart ?? null) !== (historyWindowStart ?? null) ||
+      (lastRunSig !== null && lastRunSig !== currentSig)
+    )
   );
 
   return (
@@ -378,7 +494,47 @@ export function FundAnalysis() {
       <div className="fof-body">
       <div className="fof-workbench">
         <section className="fof-panel">
-          <h2>Universe</h2>
+          <div className="fof-panel-head">
+            <h2>Universe</h2>
+            <div className="fof-quick-actions">
+              <button
+                type="button"
+                className="fof-mini-btn"
+                onClick={() => setSelected(new Set(DEFAULT_SELECTED_IDS))}
+                title="Select all live funds plus S&P 500 and US Bonds"
+              >
+                All funds + SPY/AGG
+              </button>
+              <button
+                type="button"
+                className="fof-mini-btn"
+                onClick={() => setSelected(new Set(assets.filter((a) => a.kind === "hedge_fund").map((a) => a.id)))}
+                title="Select hedge funds only (no passive indices)"
+              >
+                Funds only
+              </button>
+              <button
+                type="button"
+                className="fof-mini-btn"
+                onClick={() => setSelected(new Set(assets.filter((a) => (a.kind === "hedge_fund" && !a.illiquid) || a.id === "spy" || a.id === "agg").map((a) => a.id)))}
+                title="Exclude funds with 12-month+ hard lockups"
+              >
+                Liquid only
+              </button>
+              <button
+                type="button"
+                className="fof-mini-btn"
+                onClick={() => {
+                  setOverrides(DEFAULT_OVERRIDES);
+                  setMaxWeights({});
+                  setMinInvOverrides({});
+                }}
+                title="Reset return/vol/corr overrides, caps, and ticket overrides"
+              >
+                Reset overrides
+              </button>
+            </div>
+          </div>
           {assetsQuery.data?.note && <p className="note">{assetsQuery.data.note}</p>}
           <div className="fof-universe-scroll">
           <table className="fof-universe">
@@ -592,6 +748,7 @@ export function FundAnalysis() {
               <option value="ir">Max IR vs benchmark</option>
               <option value="sharpe">Max Sharpe</option>
               <option value="sortino">Max Sortino</option>
+              <option value="risk_parity">Risk Parity (Equal Risk)</option>
               <option value="min_dd">Min drawdown</option>
               <option value="min_var">Min variance</option>
             </select>
@@ -670,8 +827,7 @@ export function FundAnalysis() {
 
       {resultStale && (
         <div className="fof-warn">
-          Window is now {historyWindowStart ?? "all history"}; results below are for{" "}
-          {result?.historyWindowStart ?? "all history"}. Run again.
+          Inputs changed since last run (window: {historyWindowStart ?? "all history"}, objective: {objective}). Click <b>Run</b> to refresh.
         </div>
       )}
       {result && (
@@ -682,6 +838,7 @@ export function FundAnalysis() {
           assets={assets}
           riskFreeRate={riskFreeRate}
           respectMin={respectMin}
+          netOfFees={netOfFees}
           overrides={overrides}
           minInvOverrides={minInvOverrides}
           historyWindowStart={historyWindowStart}
@@ -860,6 +1017,7 @@ function ResultView({
   assets,
   riskFreeRate,
   respectMin,
+  netOfFees,
   overrides,
   minInvOverrides,
   historyWindowStart,
@@ -877,6 +1035,7 @@ function ResultView({
   assets: FundAsset[];
   riskFreeRate: number;
   respectMin: boolean;
+  netOfFees: boolean;
   overrides: Record<string, AssumptionOverrideIn>;
   minInvOverrides: Record<string, number>;
   historyWindowStart: string | null;
@@ -891,6 +1050,7 @@ function ResultView({
 }) {
   const capital = result.totalCapital;
   const hasCurrent = result.currentTotal > 0;
+  const [copiedTicket, setCopiedTicket] = useState(false);
 
   // Live per-asset IR — seeded from the last optimize response, then
   // updated on-the-fly via /rescore-ir whenever the user changes a
@@ -909,6 +1069,20 @@ function ResultView({
     return m;
   });
   const [pendingIr, setPendingIr] = useState(false);
+
+  // Keep liveIr in sync when a fresh optimize response arrives.
+  useEffect(() => {
+    const m: Record<string, IrRow> = {};
+    for (const s of result.stats) {
+      m[s.assetId] = {
+        informationRatio: s.informationRatio,
+        trackingError: s.trackingError,
+        benchmarkAssetId: s.benchmarkAssetId,
+        benchmarkName: s.benchmarkName,
+      };
+    }
+    setLiveIr(m);
+  }, [result]);
 
   // Whenever the user's per-asset benchmark map changes, debounce-refetch.
   useEffect(() => {
@@ -941,7 +1115,50 @@ function ResultView({
     return () => clearTimeout(t);
     // Re-run any time the per-asset benchmark map changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [perAssetBenchmarks, historyWindowStart, result.benchmarkAssetId]);
+  }, [perAssetBenchmarks, historyWindowStart, result.benchmarkAssetId, result]);
+
+  const copyTradeTicket = () => {
+    const rec = result.recommended;
+    if (!rec) return;
+    const idsWithCur = Object.entries(result.currentInvestments).filter(([, v]) => v > 0).map(([id]) => id);
+    const idsInBook = Object.entries(rec.weights).filter(([, w]) => w > 0.005).map(([id]) => id);
+    const allIds = Array.from(new Set([...idsInBook, ...idsWithCur]));
+    const rows = allIds
+      .map((id) => {
+        const w = rec.weights[id] ?? 0;
+        const target = w * capital;
+        const cur = result.currentInvestments[id] ?? 0;
+        const delta = target - cur;
+        const rc = rec.riskContributions?.[id] ?? 0;
+        return { name: SHORT_NAME[id] ?? assetById[id]?.name ?? id, w, target, cur, delta, rc };
+      })
+      .sort((a, b) => b.target - a.target);
+    const lines = [
+      `FoF Target Book (${result.objective ?? "ir"} · ${CURRENCY(capital)} total · ${result.scoreWindowStart ?? "?"}–${result.scoreWindowEnd ?? "?"})`,
+      `Return ${PCT(rec.annualisedReturn)} | Vol ${PCT(rec.annualisedVol)} | Sharpe ${rec.sharpe.toFixed(2)} | Sortino ${rec.sortino.toFixed(2)} | IR ${rec.informationRatio.toFixed(2)} | Max DD ${PCT(rec.maxDrawdown)}`,
+      "",
+      ...rows.map((r) =>
+        `${r.name.padEnd(16)} ${PCT(r.w, 1).padStart(6)}  Target ${CURRENCY(r.target).padStart(11)}  Risk ${PCT(r.rc, 1).padStart(6)}` +
+        (hasCurrent ? `  Cur ${CURRENCY(r.cur).padStart(10)}  Δ ${(r.delta >= 0 ? "+" : "") + CURRENCY(r.delta)}` : ""),
+      ),
+    ];
+    navigator.clipboard?.writeText(lines.join("\n")).then(() => {
+      setCopiedTicket(true);
+      setTimeout(() => setCopiedTicket(false), 2000);
+    }).catch(() => { /* ignore */ });
+  };
+
+  const objLabel = (o: string | undefined) => {
+    switch (o) {
+      case "ir": return `max IR vs ${result.benchmarkName.split(" ")[0]}`;
+      case "sharpe": return "max Sharpe";
+      case "sortino": return "max Sortino";
+      case "risk_parity": return "Risk Parity (ERC)";
+      case "min_dd": return "min drawdown";
+      case "min_var": return "min variance";
+      default: return o ?? "ir";
+    }
+  };
 
   return (
     <>
@@ -959,16 +1176,27 @@ function ResultView({
         {result.recommended && (
           <span>
             {result.recommended.nNames} names
+            {result.recommended.effectiveN ? ` (eff. ${result.recommended.effectiveN.toFixed(1)})` : ""}
+            {result.recommended.diversificationRatio && result.recommended.diversificationRatio > 1.01
+              ? ` · div ${result.recommended.diversificationRatio.toFixed(2)}×`
+              : ""}
             {result.recommended.cashWeight ? ` · cash ${PCT(result.recommended.cashWeight, 1)}` : ""}
           </span>
         )}
-        <span className="fof-muted">objective {result.objective === "ir" ? "max IR" : result.objective}</span>
+        <span className="fof-muted">objective {objLabel(result.objective)}</span>
       </div>
       {result.windowNote && <p className="note" style={{ marginBottom: 12 }}>{result.windowNote}</p>}
 
       {result.recommended && (
         <section className="fof-panel" style={{ marginBottom: 14 }}>
-          <h2>Target book · {result.objective === "ir" ? "max IR vs " + result.benchmarkName.split(" ")[0] : result.objective}</h2>
+          <div className="fof-panel-head">
+            <h2>Target book · {objLabel(result.objective)}</h2>
+            <div className="fof-quick-actions">
+              <button type="button" className="fof-mini-btn" onClick={copyTradeTicket}>
+                {copiedTicket ? "Copied ✓" : "Copy trade ticket"}
+              </button>
+            </div>
+          </div>
           <PortfolioCard
             title=""
             subtitle={`${result.scoreWindowStart ?? "?"} → ${result.scoreWindowEnd ?? "?"} (${result.scoreWindowMonths} mo)`}
@@ -976,14 +1204,48 @@ function ResultView({
             totalCapital={result.totalCapital}
             currentInv={result.currentInvestments}
             assetById={assetById}
+            minInvOverrides={minInvOverrides}
             accent="var(--brand-800)"
           />
+          <FactorStrip portfolio={result.recommended} benchName={result.benchmarkName} />
+          {result.recommended.calendarYears && result.recommended.calendarYears.length > 0 && (
+            <div style={{ marginTop: 12 }}>
+              <div style={{ fontSize: "0.68rem", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.06em", color: "var(--ink-500)", marginBottom: 4 }}>
+                Calendar-year returns vs {result.benchmarkName.split(" ")[0]}
+              </div>
+              <div className="fof-cal-grid">
+                {result.recommended.calendarYears.map((cy) => (
+                  <div key={cy.year} className="fof-cal-card">
+                    <div className="fof-cal-year">
+                      <span>{cy.year}</span>
+                      {cy.nMonths < 12 && <span>{cy.nMonths}m</span>}
+                    </div>
+                    <div className="fof-cal-ret" style={{ color: cy.portfolioReturn >= 0 ? "var(--ok-700, #059669)" : "var(--error-700, #dc2626)" }}>
+                      {cy.portfolioReturn >= 0 ? "+" : ""}{PCT(cy.portfolioReturn, 1)}
+                    </div>
+                    {cy.benchmarkReturn != null && (
+                      <div className="fof-cal-bench">
+                        bench {cy.benchmarkReturn >= 0 ? "+" : ""}{PCT(cy.benchmarkReturn, 1)}
+                        {cy.excessReturn != null && (
+                          <span style={{ color: cy.excessReturn >= 0 ? "#059669" : "#dc2626", fontWeight: 600 }}>
+                            {" "}({cy.excessReturn >= 0 ? "+" : ""}{PCT(cy.excessReturn, 1)})
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
           {result.recommended.stress && result.recommended.stress.length > 0 && (
-            <table style={{ ...S.table, marginTop: 10 }}>
+            <table style={{ ...S.table, marginTop: 12 }}>
               <thead>
                 <tr>
-                  <th style={S.th}>Stress</th>
-                  <th style={S.thNum}>Period</th>
+                  <th style={S.th}>Stress window</th>
+                  <th style={S.thNum}>FoF</th>
+                  <th style={S.thNum}>{result.benchmarkName.split(" ")[0]}</th>
+                  <th style={S.thNum}>Crisis alpha</th>
                   <th style={S.thNum}>Max DD</th>
                   <th style={S.th}>n</th>
                 </tr>
@@ -992,10 +1254,16 @@ function ResultView({
                 {result.recommended.stress.map((s) => (
                   <tr key={s.label}>
                     <td style={S.td}>{s.label}</td>
-                    <td style={{ ...S.tdNum, color: (s.periodReturn ?? 0) < 0 ? "var(--error-700)" : "var(--ok-700)" }}>
-                      {s.covered && s.periodReturn != null ? PCT(s.periodReturn) : "—"}
+                    <td style={{ ...S.tdNum, fontWeight: 600, color: (s.periodReturn ?? 0) < 0 ? "var(--error-700, #dc2626)" : "var(--ok-700, #059669)" }}>
+                      {s.covered && s.periodReturn != null ? `${s.periodReturn >= 0 ? "+" : ""}${PCT(s.periodReturn)}` : "—"}
                     </td>
-                    <td style={S.tdNum}>
+                    <td style={S.tdNumMuted}>
+                      {s.covered && s.benchmarkReturn != null ? `${s.benchmarkReturn >= 0 ? "+" : ""}${PCT(s.benchmarkReturn)}` : "—"}
+                    </td>
+                    <td style={{ ...S.tdNum, fontWeight: 600, color: (s.excessReturn ?? 0) >= 0 ? "#059669" : "#dc2626" }}>
+                      {s.covered && s.excessReturn != null ? `${s.excessReturn >= 0 ? "+" : ""}${PCT(s.excessReturn)}` : "—"}
+                    </td>
+                    <td style={{ ...S.tdNum, color: "#dc2626" }}>
                       {s.covered && s.maxDrawdown != null ? PCT(s.maxDrawdown) : "—"}
                     </td>
                     <td style={S.td}>{s.covered ? `${s.nMonths} mo` : "gap"}</td>
@@ -1034,6 +1302,7 @@ function ResultView({
         assets={assets}
         historyWindowStart={historyWindowStart}
         perAssetBenchmarks={perAssetBenchmarks}
+        riskFreeRate={riskFreeRate}
       />
 
       <div className="fof-charts">
@@ -1074,6 +1343,7 @@ function ResultView({
           assetById={assetById}
           riskFreeRate={riskFreeRate}
           respectMin={respectMin}
+          netOfFees={netOfFees}
           overrides={overrides}
           capital={capital}
           minInvOverrides={minInvOverrides}
@@ -1165,10 +1435,12 @@ function ManagerDriftCard({
   assets,
   historyWindowStart,
   perAssetBenchmarks,
+  riskFreeRate,
 }: {
   assets: FundAsset[];
   historyWindowStart: string | null;
   perAssetBenchmarks: Record<string, string>;
+  riskFreeRate: number;
 }) {
   const funds = useMemo(() => assets.filter((a) => a.kind === "hedge_fund"), [assets]);
   const [selectedFund, setSelectedFund] = useState<string>(funds[0]?.id ?? "");
@@ -1187,13 +1459,13 @@ function ManagerDriftCard({
   }, [funds, selectedFund]);
 
   const query = useQuery({
-    queryKey: ["rolling-stats", selectedFund, benchmarkId, windowMonths, historyWindowStart],
+    queryKey: ["rolling-stats", selectedFund, benchmarkId, windowMonths, historyWindowStart, riskFreeRate],
     queryFn: () => fetchRollingStats({
       assetId: selectedFund,
       benchmarkAssetId: benchmarkId,
       windowMonths,
       historyWindowStart,
-      riskFreeRate: 0.04,
+      riskFreeRate,
     }),
     enabled: !!selectedFund,
     staleTime: 60_000,
@@ -1704,6 +1976,54 @@ function RobustnessTable({
   );
 }
 
+function FactorStrip({
+  portfolio,
+  benchName,
+}: {
+  portfolio: PortfolioPoint;
+  benchName: string;
+}) {
+  const bShort = benchName.split(" ")[0] || "bench";
+  const items: { label: string; value: string; color?: string }[] = [];
+  if (portfolio.calmar != null) {
+    items.push({ label: "Calmar", value: portfolio.calmar.toFixed(2) });
+  }
+  if (portfolio.beta != null) {
+    items.push({ label: `Beta (${bShort})`, value: portfolio.beta.toFixed(2) });
+  }
+  if (portfolio.upCapture != null && portfolio.downCapture != null) {
+    items.push({
+      label: "Up / Down capture",
+      value: `${(portfolio.upCapture * 100).toFixed(0)}% / ${(portfolio.downCapture * 100).toFixed(0)}%`,
+    });
+  }
+  if (portfolio.winRate != null) {
+    items.push({ label: "Positive months", value: PCT(portfolio.winRate, 0) });
+  }
+  if (portfolio.bestMonth != null && portfolio.worstMonth != null) {
+    items.push({
+      label: "Best / Worst mo",
+      value: `+${PCT(portfolio.bestMonth, 1)} / ${PCT(portfolio.worstMonth, 1)}`,
+    });
+  }
+  if (portfolio.diversificationRatio && portfolio.diversificationRatio > 1.005) {
+    items.push({ label: "Div ratio", value: `${portfolio.diversificationRatio.toFixed(2)}×` });
+  }
+  if (portfolio.effectiveN && portfolio.effectiveN > 0) {
+    items.push({ label: "Eff. N", value: portfolio.effectiveN.toFixed(1) });
+  }
+  if (!items.length) return null;
+  return (
+    <div className="fof-factor-strip">
+      {items.map((it) => (
+        <span key={it.label}>
+          {it.label}: <b style={it.color ? { color: it.color } : undefined}>{it.value}</b>
+        </span>
+      ))}
+    </div>
+  );
+}
+
 function BookCompare({
   result,
   assetById,
@@ -1711,14 +2031,16 @@ function BookCompare({
   result: OptimizeResponse;
   assetById: Record<string, FundAsset>;
 }) {
+  const activeObj = result.objective ?? "ir";
   const books: { key: string; label: string; p: PortfolioPoint | undefined }[] = [
-    { key: "rec", label: "IR / rec", p: result.recommended ?? result.maxInformationRatio },
-    { key: "sharpe", label: "Sharpe", p: result.maxSharpe },
-    { key: "sortino", label: "Sortino", p: result.maxSortino },
-    { key: "ir", label: "IR", p: result.maxInformationRatio },
-    { key: "var", label: "Min var", p: result.minVariance },
-    { key: "dd", label: "Min DD", p: result.minDrawdown },
+    { key: "ir", label: "Max IR", p: result.maxInformationRatio },
+    { key: "sharpe", label: "Max Sharpe", p: result.maxSharpe },
+    { key: "sortino", label: "Max Sortino", p: result.maxSortino },
+    ...(result.riskParity ? [{ key: "risk_parity", label: "Risk Parity", p: result.riskParity }] : []),
+    { key: "min_var", label: "Min Var", p: result.minVariance },
+    { key: "min_dd", label: "Min DD", p: result.minDrawdown },
   ];
+  const activeBook = books.find((b) => b.key === activeObj) ?? books[0];
   const ids = Array.from(
     new Set(
       books.flatMap((b) =>
@@ -1728,8 +2050,8 @@ function BookCompare({
       ),
     ),
   ).sort((a, b) => {
-    const wa = books[0]?.p?.weights[a] ?? 0;
-    const wb = books[0]?.p?.weights[b] ?? 0;
+    const wa = activeBook?.p?.weights[a] ?? 0;
+    const wb = activeBook?.p?.weights[b] ?? 0;
     return wb - wa;
   });
   const metric = (p: PortfolioPoint | undefined, fn: (x: PortfolioPoint) => string) =>
@@ -1740,8 +2062,8 @@ function BookCompare({
         <tr>
           <th style={S.th} />
           {books.map((b) => (
-            <th key={b.key} className={b.key === "rec" ? "rec" : undefined} style={{ ...S.thNum, fontWeight: 650 }}>
-              {b.label}
+            <th key={b.key} className={b.key === activeObj ? "rec" : undefined} style={{ ...S.thNum, fontWeight: 650 }}>
+              {b.label}{b.key === activeObj ? " ★" : ""}
             </th>
           ))}
         </tr>
@@ -1749,21 +2071,21 @@ function BookCompare({
       <tbody>
         {ids.map((id) => (
           <tr key={id}>
-            <td style={{ ...S.td, fontWeight: 600 }}>{SHORT_NAME[id] ?? assetById[id]?.name.split(" ")[0] ?? id}</td>
+            <td style={{ ...S.td, fontWeight: 600, color: ASSET_COLOR[id] }}>{SHORT_NAME[id] ?? assetById[id]?.name.split(" ")[0] ?? id}</td>
             {books.map((b) => {
               const w = b.p?.weights[id] ?? 0;
               return (
-                <td key={b.key} className={b.key === "rec" ? "rec" : undefined} style={S.tdNum}>
+                <td key={b.key} className={b.key === activeObj ? "rec" : undefined} style={S.tdNum}>
                   {w > 0.005 ? PCT(w, 1) : "—"}
                 </td>
               );
             })}
           </tr>
         ))}
-        <tr>
+        <tr style={{ borderTop: "1px solid #cbd5e1" }}>
           <td style={S.td}>Return</td>
           {books.map((b) => (
-            <td key={b.key} className={b.key === "rec" ? "rec" : undefined} style={S.tdNum}>
+            <td key={b.key} className={b.key === activeObj ? "rec" : undefined} style={S.tdNum}>
               {metric(b.p, (p) => PCT(p.annualisedReturn))}
             </td>
           ))}
@@ -1771,7 +2093,7 @@ function BookCompare({
         <tr>
           <td style={S.td}>Vol</td>
           {books.map((b) => (
-            <td key={b.key} className={b.key === "rec" ? "rec" : undefined} style={S.tdNum}>
+            <td key={b.key} className={b.key === activeObj ? "rec" : undefined} style={S.tdNum}>
               {metric(b.p, (p) => PCT(p.annualisedVol))}
             </td>
           ))}
@@ -1779,15 +2101,23 @@ function BookCompare({
         <tr>
           <td style={S.td}>Sharpe</td>
           {books.map((b) => (
-            <td key={b.key} className={b.key === "rec" ? "rec" : undefined} style={S.tdNum}>
+            <td key={b.key} className={b.key === activeObj ? "rec" : undefined} style={S.tdNum}>
               {metric(b.p, (p) => p.sharpe.toFixed(2))}
+            </td>
+          ))}
+        </tr>
+        <tr>
+          <td style={S.td}>Sortino</td>
+          {books.map((b) => (
+            <td key={b.key} className={b.key === activeObj ? "rec" : undefined} style={S.tdNum}>
+              {metric(b.p, (p) => (p.sortino !== 0 ? p.sortino.toFixed(2) : "—"))}
             </td>
           ))}
         </tr>
         <tr>
           <td style={S.td}>IR</td>
           {books.map((b) => (
-            <td key={b.key} className={b.key === "rec" ? "rec" : undefined} style={S.tdNum}>
+            <td key={b.key} className={b.key === activeObj ? "rec" : undefined} style={S.tdNum}>
               {metric(b.p, (p) => (p.informationRatio !== 0 ? p.informationRatio.toFixed(2) : "—"))}
             </td>
           ))}
@@ -1795,12 +2125,27 @@ function BookCompare({
         <tr>
           <td style={S.td}>Max DD</td>
           {books.map((b) => (
-            <td key={b.key} className={b.key === "rec" ? "rec" : undefined} style={S.tdNum}>
+            <td key={b.key} className={b.key === activeObj ? "rec" : undefined} style={S.tdNum}>
               {metric(b.p, (p) => (p.maxDrawdown < -0.0001 ? PCT(p.maxDrawdown) : "0"))}
             </td>
           ))}
         </tr>
-
+        <tr>
+          <td style={S.td}>Calmar</td>
+          {books.map((b) => (
+            <td key={b.key} className={b.key === activeObj ? "rec" : undefined} style={S.tdNum}>
+              {metric(b.p, (p) => (p.calmar != null ? p.calmar.toFixed(2) : "—"))}
+            </td>
+          ))}
+        </tr>
+        <tr>
+          <td style={S.td}>Div ratio</td>
+          {books.map((b) => (
+            <td key={b.key} className={b.key === activeObj ? "rec" : undefined} style={S.tdNum}>
+              {metric(b.p, (p) => (p.diversificationRatio ? `${p.diversificationRatio.toFixed(2)}×` : "—"))}
+            </td>
+          ))}
+        </tr>
       </tbody>
     </table>
   );
@@ -1813,6 +2158,7 @@ function PortfolioCard({
   totalCapital,
   currentInv,
   assetById,
+  minInvOverrides,
   accent,
 }: {
   title: string;
@@ -1821,6 +2167,7 @@ function PortfolioCard({
   totalCapital: number;
   currentInv: Record<string, number>;
   assetById: Record<string, FundAsset>;
+  minInvOverrides: Record<string, number>;
   accent: string;
 }) {
   // Show every asset that either has an allocation OR has a current position
@@ -1834,17 +2181,19 @@ function PortfolioCard({
       const proposed = w * totalCapital;
       const current = currentInv[id] ?? 0;
       const delta = proposed - current;
-      return { id, w, proposed, current, delta };
+      const rc = portfolio.riskContributions?.[id] ?? 0;
+      return { id, w, proposed, current, delta, rc };
     })
     .sort((a, b) => b.proposed - a.proposed);
   const violators = new Set(portfolio.violatesMinInvestment);
   const hasCurrent = Object.values(currentInv).some((v) => v > 0);
+  const hasRc = Object.keys(portfolio.riskContributions ?? {}).length > 0;
 
   return (
     <section style={{ marginBottom: 0 }}>
       {title ? <h2 style={{ ...S.h2, color: accent }}>{title}</h2> : null}
       {subtitle ? <p className="note">{subtitle}</p> : null}
-      <div style={S.statGridSmall}>
+      <div style={S.statGridWide}>
         <Stat label="Return" value={PCT(portfolio.annualisedReturn)} />
         <Stat label="Vol" value={PCT(portfolio.annualisedVol)} />
         <Stat label="Sharpe" value={portfolio.sharpe.toFixed(2)} />
@@ -1856,15 +2205,16 @@ function PortfolioCard({
         <thead>
           <tr>
             <th style={S.th}>Fund</th>
-            <th style={S.thNum}>%</th>
+            <th style={S.thNum}>Capital %</th>
+            {hasRc && <th style={S.thNum} title="Share of total portfolio variance contributed by this holding">Risk %</th>}
             <th style={S.thNum}>Target</th>
             {hasCurrent && <th style={S.thNum}>Current</th>}
             {hasCurrent && <th style={S.thNum}>Δ (add/sell)</th>}
           </tr>
         </thead>
         <tbody>
-          {rows.map(({ id, w, proposed, current, delta }) => {
-            const minInv = assetById[id]?.minInvestment ?? 0;
+          {rows.map(({ id, w, proposed, current, delta, rc }) => {
+            const minInv = minInvOverrides[id] ?? assetById[id]?.minInvestment ?? 0;
             const below = violators.has(id) || (proposed > 0.5 && minInv > 0 && proposed + 0.5 < minInv);
             return (
             <tr key={id} style={below ? { background: "#fef3c7" } : undefined}>
@@ -1877,6 +2227,24 @@ function PortfolioCard({
                 )}
               </td>
               <td style={S.tdNum}>{PCT(w, 1)}</td>
+              {hasRc && (
+                <td style={S.tdNum}>
+                  {rc > 0.001 ? (
+                    <>
+                      <span className="fof-rc-bar">
+                        <span
+                          className="fof-rc-fill"
+                          style={{
+                            width: `${Math.min(100, Math.max(0, rc * 100))}%`,
+                            background: rc > w * 1.5 && rc > 0.25 ? "#dc2626" : (ASSET_COLOR[id] ?? "var(--brand-700)"),
+                          }}
+                        />
+                      </span>
+                      {PCT(rc, 1)}
+                    </>
+                  ) : "—"}
+                </td>
+              )}
               <td style={S.tdNum}>{CURRENCY(proposed)}</td>
               {hasCurrent && <td style={S.tdNumMuted}>{current > 0 ? CURRENCY(current) : "—"}</td>}
               {hasCurrent && (
@@ -1922,7 +2290,15 @@ function FrontierChart({
   const ih = H - P.top - P.bottom;
   const [hover, setHover] = useState<PortfolioPoint | null>(null);
 
-  const points = [...result.frontier, result.maxSharpe, result.maxSortino, result.maxInformationRatio, result.minVariance, result.minDrawdown];
+  const points = [
+    ...result.frontier,
+    result.maxSharpe,
+    result.maxSortino,
+    result.maxInformationRatio,
+    result.minVariance,
+    result.minDrawdown,
+    ...(result.riskParity ? [result.riskParity] : []),
+  ];
   const assetDots = result.stats.map((s) => ({
     id: s.assetId,
     vol: s.annualisedVol,
@@ -1994,6 +2370,9 @@ function FrontierChart({
         <FrontierMarker x={x(result.maxSharpe.annualisedVol)} y={y(result.maxSharpe.annualisedReturn)} label="Max Sharpe" color="#dc2626" />
         <FrontierMarker x={x(result.maxSortino.annualisedVol)} y={y(result.maxSortino.annualisedReturn)} label="Max Sortino" color="#7c3aed" dy={-14} />
         <FrontierMarker x={x(result.maxInformationRatio.annualisedVol)} y={y(result.maxInformationRatio.annualisedReturn)} label="Max IR" color="#ea580c" dy={14} />
+        {result.riskParity && (
+          <FrontierMarker x={x(result.riskParity.annualisedVol)} y={y(result.riskParity.annualisedReturn)} label="Risk Parity" color="#0f766e" dy={-26} />
+        )}
         <FrontierMarker x={x(result.minVariance.annualisedVol)} y={y(result.minVariance.annualisedReturn)} label="Min Var" color="#059669" />
         <FrontierMarker x={x(result.minDrawdown.annualisedVol)} y={y(result.minDrawdown.annualisedReturn)} label="Min DD" color="#0891b2" dy={28} />
       </svg>
@@ -2059,11 +2438,12 @@ function GrowthChart({
   fof: AssetSeries | null;
   bench: AssetSeries | null;
 }) {
-  const W = 540;
-  const H = 340;
-  const P = { top: 10, right: 100, bottom: 40, left: 55 };
+  const W = 560;
+  const H = 310;
+  const P = { top: 10, right: 18, bottom: 34, left: 55 };
   const iw = W - P.left - P.right;
   const ih = H - P.top - P.bottom;
+  const [hoverMonth, setHoverMonth] = useState<string | null>(null);
 
   const start = commonStart
     ? (windowStart ?? series.map((s) => s.months[0] ?? "").filter(Boolean).sort().at(-1) ?? null)
@@ -2091,20 +2471,47 @@ function GrowthChart({
   const xMin = parseMonth(minMonth);
   const xMax = parseMonth(maxMonth);
   const maxEq = Math.max(1, ...shown.flatMap((s) => s.equity), ...(fofS?.equity ?? []), ...(benchS?.equity ?? []));
+  const minEq = Math.min(1, ...shown.flatMap((s) => s.equity), ...(fofS?.equity ?? []), ...(benchS?.equity ?? []));
+  const logMin = Math.log(Math.max(0.05, minEq * 0.96));
+  const logMax = Math.log(maxEq * 1.05);
 
   const x = (m: string) => P.left + ((parseMonth(m) - xMin) / (xMax - xMin || 1)) * iw;
-  const y = (v: number) => P.top + ih - (Math.log(v) / Math.log(maxEq)) * ih;
+  const y = (v: number) => P.top + ih - ((Math.log(Math.max(0.05, v)) - logMin) / (logMax - logMin || 1)) * ih;
 
   const xTicks: string[] = [];
   const yearStep = Math.max(1, Math.floor((xMax - xMin) / 6));
   for (let yr = Math.ceil(xMin); yr <= Math.floor(xMax); yr += yearStep) {
     xTicks.push(`${yr}-01`);
   }
-  const yTicks = [1, 2, 5, 10, 20, 50].filter((v) => v <= maxEq * 1.1);
+  const yTicks = niceLogTicks(Math.exp(logMin), Math.exp(logMax));
+
+  const onMove = (e: React.MouseEvent<SVGSVGElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const mx = ((e.clientX - rect.left) / rect.width) * W;
+    let best = allMonths[0]!;
+    let bestD = Infinity;
+    for (const m of allMonths) {
+      const d = Math.abs(x(m) - mx);
+      if (d < bestD) { bestD = d; best = m; }
+    }
+    setHoverMonth(best);
+  };
+
+  const valAt = (s: AssetSeries | null, m: string) => {
+    if (!s) return null;
+    const i = s.months.indexOf(m);
+    return i >= 0 ? s.equity[i]! : null;
+  };
 
   return (
     <div style={{ overflowX: "auto" }}>
-      <svg width={W} height={H} style={{ display: "block", background: "#fafbfc" }}>
+      <svg
+        width={W}
+        height={H}
+        style={{ display: "block", background: "#fafbfc", cursor: "crosshair" }}
+        onMouseMove={onMove}
+        onMouseLeave={() => setHoverMonth(null)}
+      >
         {xTicks.map((m) => (
           <g key={`gx${m}`}>
             <line x1={x(m)} y1={P.top} x2={x(m)} y2={P.top + ih} stroke="#e2e8f0" strokeWidth={1} />
@@ -2117,7 +2524,7 @@ function GrowthChart({
           <g key={`gy${v}`}>
             <line x1={P.left} y1={y(v)} x2={P.left + iw} y2={y(v)} stroke="#e2e8f0" strokeWidth={1} />
             <text x={P.left - 6} y={y(v) + 3} textAnchor="end" fontSize={10} fill="#64748b">
-              ${v}
+              {fmtEqTick(v)}
             </text>
           </g>
         ))}
@@ -2132,7 +2539,7 @@ function GrowthChart({
               key={s.assetId}
               d={d}
               stroke={ASSET_COLOR[s.assetId] ?? "#94a3b8"}
-              strokeWidth={1.2}
+              strokeWidth={1.25}
               fill="none"
               opacity={0.45}
             />
@@ -2141,8 +2548,9 @@ function GrowthChart({
         {benchS && (
           <path
             d={benchS.months.map((m, i) => `${i === 0 ? "M" : "L"}${x(m)},${y(benchS.equity[i]!)}`).join(" ")}
-            stroke="#94a3b8"
-            strokeWidth={2}
+            stroke="#64748b"
+            strokeWidth={1.8}
+            strokeDasharray="4,3"
             fill="none"
           />
         )}
@@ -2150,43 +2558,45 @@ function GrowthChart({
           <path
             d={fofS.months.map((m, i) => `${i === 0 ? "M" : "L"}${x(m)},${y(fofS.equity[i]!)}`).join(" ")}
             stroke="#1e40af"
-            strokeWidth={2.4}
+            strokeWidth={2.5}
             fill="none"
           />
         )}
-
-        {/* legend */}
-        {fofS && (
-          <g>
-            <line x1={P.left + iw + 10} y1={P.top + 12} x2={P.left + iw + 25} y2={P.top + 12} stroke="#1e40af" strokeWidth={2.4} />
-            <text x={P.left + iw + 30} y={P.top + 15} fontSize={10} fill="#1e40af" fontWeight={700}>FoF</text>
-          </g>
+        {hoverMonth && (
+          <line x1={x(hoverMonth)} y1={P.top} x2={x(hoverMonth)} y2={P.top + ih} stroke="#334155" strokeDasharray="3,3" opacity={0.5} />
         )}
-        {shown.slice(0, 8).map((s, i) => (
-          <g key={`leg${s.assetId}`}>
-            <line
-              x1={P.left + iw + 10}
-              y1={P.top + 12 + (i + 1) * 16}
-              x2={P.left + iw + 25}
-              y2={P.top + 12 + (i + 1) * 16}
-              stroke={ASSET_COLOR[s.assetId] ?? "#94a3b8"}
-              strokeWidth={2}
-            />
-            <text
-              x={P.left + iw + 30}
-              y={P.top + 15 + (i + 1) * 16}
-              fontSize={10}
-              fill="#334155"
-            >
-              {SHORT_NAME[s.assetId] ?? assetById[s.assetId]?.name.split(" ")[0]}
-            </text>
-          </g>
-        ))}
 
         <text x={14} y={P.top + ih / 2} transform={`rotate(-90 14 ${P.top + ih / 2})`} textAnchor="middle" fontSize={11} fill="#334155">
           Growth of $1 (log)
         </text>
       </svg>
+      {hoverMonth && (
+        <div style={S.chartTooltip}>
+          <b>{hoverMonth}</b>
+          {valAt(fofS, hoverMonth) != null && <span style={{ color: "#1e40af", fontWeight: 600 }}>· FoF ${valAt(fofS, hoverMonth)!.toFixed(2)}</span>}
+          {valAt(benchS, hoverMonth) != null && <span style={{ color: "#64748b" }}>· Bench ${valAt(benchS, hoverMonth)!.toFixed(2)}</span>}
+        </div>
+      )}
+      <div className="fof-legend-wrap">
+        {fofS && (
+          <span className="fof-legend-item" style={{ color: "#1e40af", fontWeight: 700 }}>
+            <span className="fof-legend-swatch" style={{ background: "#1e40af", height: 3 }} />
+            FoF
+          </span>
+        )}
+        {benchS && (
+          <span className="fof-legend-item" style={{ color: "#64748b", fontWeight: 600 }}>
+            <span className="fof-legend-swatch" style={{ background: "#64748b" }} />
+            Benchmark
+          </span>
+        )}
+        {shown.map((s) => (
+          <span key={s.assetId} className="fof-legend-item">
+            <span className="fof-legend-swatch" style={{ background: ASSET_COLOR[s.assetId] ?? "#94a3b8" }} />
+            {SHORT_NAME[s.assetId] ?? assetById[s.assetId]?.name.split(" ")[0]}
+          </span>
+        ))}
+      </div>
     </div>
   );
 }
@@ -2208,11 +2618,12 @@ function DrawdownChart({
   fof: AssetSeries | null;
   bench: AssetSeries | null;
 }) {
-  const W = 540;
-  const H = 340;
-  const P = { top: 10, right: 100, bottom: 40, left: 55 };
+  const W = 560;
+  const H = 310;
+  const P = { top: 10, right: 18, bottom: 34, left: 55 };
   const iw = W - P.left - P.right;
   const ih = H - P.top - P.bottom;
+  const [hoverMonth, setHoverMonth] = useState<string | null>(null);
 
   const start = commonStart
     ? (windowStart ?? series.map((s) => s.months[0] ?? "").filter(Boolean).sort().at(-1) ?? null)
@@ -2257,9 +2668,33 @@ function DrawdownChart({
   const yTicks: number[] = [];
   for (let v = 0; v >= worstDD - 0.05; v -= 0.1) yTicks.push(v);
 
+  const onMove = (e: React.MouseEvent<SVGSVGElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const mx = ((e.clientX - rect.left) / rect.width) * W;
+    let best = allMonths[0]!;
+    let bestD = Infinity;
+    for (const m of allMonths) {
+      const d = Math.abs(x(m) - mx);
+      if (d < bestD) { bestD = d; best = m; }
+    }
+    setHoverMonth(best);
+  };
+
+  const ddAt = (s: AssetSeries | null, m: string) => {
+    if (!s) return null;
+    const i = s.months.indexOf(m);
+    return i >= 0 ? s.drawdown[i]! : null;
+  };
+
   return (
     <div style={{ overflowX: "auto" }}>
-      <svg width={W} height={H} style={{ display: "block", background: "#fafbfc" }}>
+      <svg
+        width={W}
+        height={H}
+        style={{ display: "block", background: "#fafbfc", cursor: "crosshair" }}
+        onMouseMove={onMove}
+        onMouseLeave={() => setHoverMonth(null)}
+      >
         {xTicks.map((m) => (
           <g key={`gx${m}`}>
             <line x1={x(m)} y1={P.top} x2={x(m)} y2={P.top + ih} stroke="#e2e8f0" strokeWidth={1} />
@@ -2284,8 +2719,9 @@ function DrawdownChart({
         {benchS && (
           <path
             d={benchS.months.map((m, i) => `${i === 0 ? "M" : "L"}${x(m)},${y(benchS.drawdown[i]!)}`).join(" ")}
-            stroke="#94a3b8"
+            stroke="#64748b"
             strokeWidth={1.8}
+            strokeDasharray="4,3"
             fill="none"
           />
         )}
@@ -2293,24 +2729,45 @@ function DrawdownChart({
           <path
             d={fofS.months.map((m, i) => `${i === 0 ? "M" : "L"}${x(m)},${y(fofS.drawdown[i]!)}`).join(" ")}
             stroke="#1e40af"
-            strokeWidth={2.2}
+            strokeWidth={2.4}
             fill="none"
           />
         )}
-
-        {shown.slice(0, 8).map((s, i) => (
-          <g key={`leg${s.assetId}`}>
-            <line x1={P.left + iw + 10} y1={P.top + 12 + i * 16} x2={P.left + iw + 25} y2={P.top + 12 + i * 16} stroke={ASSET_COLOR[s.assetId] ?? "#94a3b8"} strokeWidth={2} />
-            <text x={P.left + iw + 30} y={P.top + 15 + i * 16} fontSize={10} fill="#334155">
-              {SHORT_NAME[s.assetId] ?? assetById[s.assetId]?.name.split(" ")[0]}
-            </text>
-          </g>
-        ))}
+        {hoverMonth && (
+          <line x1={x(hoverMonth)} y1={P.top} x2={x(hoverMonth)} y2={P.top + ih} stroke="#334155" strokeDasharray="3,3" opacity={0.5} />
+        )}
 
         <text x={14} y={P.top + ih / 2} transform={`rotate(-90 14 ${P.top + ih / 2})`} textAnchor="middle" fontSize={11} fill="#334155">
           Drawdown from peak
         </text>
       </svg>
+      {hoverMonth && (
+        <div style={S.chartTooltip}>
+          <b>{hoverMonth}</b>
+          {ddAt(fofS, hoverMonth) != null && <span style={{ color: "#1e40af", fontWeight: 600 }}>· FoF {PCT(ddAt(fofS, hoverMonth)!, 1)}</span>}
+          {ddAt(benchS, hoverMonth) != null && <span style={{ color: "#64748b" }}>· Bench {PCT(ddAt(benchS, hoverMonth)!, 1)}</span>}
+        </div>
+      )}
+      <div className="fof-legend-wrap">
+        {fofS && (
+          <span className="fof-legend-item" style={{ color: "#1e40af", fontWeight: 700 }}>
+            <span className="fof-legend-swatch" style={{ background: "#1e40af", height: 3 }} />
+            FoF
+          </span>
+        )}
+        {benchS && (
+          <span className="fof-legend-item" style={{ color: "#64748b", fontWeight: 600 }}>
+            <span className="fof-legend-swatch" style={{ background: "#64748b" }} />
+            Benchmark
+          </span>
+        )}
+        {shown.map((s) => (
+          <span key={s.assetId} className="fof-legend-item">
+            <span className="fof-legend-swatch" style={{ background: ASSET_COLOR[s.assetId] ?? "#94a3b8" }} />
+            {SHORT_NAME[s.assetId] ?? assetById[s.assetId]?.name.split(" ")[0]}
+          </span>
+        ))}
+      </div>
     </div>
   );
 }
@@ -2322,6 +2779,7 @@ function InteractiveBuilder({
   assetById,
   riskFreeRate,
   respectMin,
+  netOfFees,
   overrides,
   capital,
   minInvOverrides,
@@ -2331,14 +2789,16 @@ function InteractiveBuilder({
   assetById: Record<string, FundAsset>;
   riskFreeRate: number;
   respectMin: boolean;
+  netOfFees: boolean;
   overrides: Record<string, AssumptionOverrideIn>;
   capital: number;
   minInvOverrides: Record<string, number>;
   historyWindowStart: string | null;
 }) {
-  const ids = result.stats.map((s) => s.assetId);
+  const ids = useMemo(() => result.stats.map((s) => s.assetId), [result]);
 
-  // Seed weights from the recommended FoF book.
+  // Seed weights from the recommended FoF book, and re-sync whenever a new
+  // optimize result arrives so added/removed funds are never stale.
   const [weights, setWeights] = useState<Record<string, number>>(() => {
     const seed = result.recommended ?? result.maxSharpe;
     const w: Record<string, number> = {};
@@ -2346,6 +2806,14 @@ function InteractiveBuilder({
     if ((seed.cashWeight ?? 0) > 0) w.cash = seed.cashWeight ?? 0;
     return w;
   });
+
+  useEffect(() => {
+    const seed = result.recommended ?? result.maxSharpe;
+    const w: Record<string, number> = {};
+    ids.forEach((id) => (w[id] = seed.weights[id] ?? 0));
+    if ((seed.cashWeight ?? 0) > 0) w.cash = seed.cashWeight ?? 0;
+    setWeights(w);
+  }, [result, ids]);
 
   const [live, setLive] = useState<CustomPortfolioResponse | null>(null);
   const [pending, setPending] = useState(false);
@@ -2363,7 +2831,7 @@ function InteractiveBuilder({
         respectMinInvestment: respectMin,
         historyWindowStart,
         benchmarkAssetId: result.benchmarkAssetId,
-        netOfFees: false,
+        netOfFees,
         fofFee: result.fofFee ?? 0,
         overrides: Object.values(overrides),
         minInvestmentOverrides: Object.entries(minInvOverrides).map(([assetId, minInvestment]) => ({ assetId, minInvestment })),
@@ -2372,7 +2840,7 @@ function InteractiveBuilder({
         .finally(() => setPending(false));
     }, 200);
     return () => clearTimeout(t);
-  }, [weights, riskFreeRate, capital, respectMin, overrides, minInvOverrides, historyWindowStart, result.benchmarkAssetId]);
+  }, [weights, riskFreeRate, capital, respectMin, netOfFees, result.fofFee, overrides, minInvOverrides, historyWindowStart, result.benchmarkAssetId]);
 
   const seedFrom = (preset: PortfolioPoint) => {
     const w: Record<string, number> = {};
@@ -2395,6 +2863,9 @@ function InteractiveBuilder({
           <button style={S.pillBtn} onClick={() => seedFrom(result.maxSharpe)}>Seed: Max Sharpe</button>
           <button style={S.pillBtn} onClick={() => seedFrom(result.maxSortino)}>Seed: Max Sortino</button>
           <button style={S.pillBtn} onClick={() => seedFrom(result.maxInformationRatio)}>Seed: Max IR</button>
+          {result.riskParity && (
+            <button style={S.pillBtn} onClick={() => seedFrom(result.riskParity!)}>Seed: Risk Parity</button>
+          )}
           <button style={S.pillBtn} onClick={() => seedFrom(result.minVariance)}>Seed: Min Var</button>
           <button style={S.pillBtn} onClick={() => seedFrom(result.minDrawdown)}>Seed: Min DD</button>
           {result.currentTotal > 0 && (
@@ -2474,9 +2945,10 @@ function InteractiveBuilder({
               <Stat label="Vol" value={PCT(live.portfolio.annualisedVol)} />
               <Stat label="Sharpe" value={live.portfolio.sharpe.toFixed(2)} />
               <Stat label="Sortino" value={live.portfolio.sortino !== 0 ? live.portfolio.sortino.toFixed(2) : "—"} />
-              <Stat label="IR (vs SPY)" value={live.portfolio.informationRatio !== 0 ? live.portfolio.informationRatio.toFixed(2) : "—"} />
+              <Stat label={`IR (vs ${result.benchmarkName.split(" ")[0]})`} value={live.portfolio.informationRatio !== 0 ? live.portfolio.informationRatio.toFixed(2) : "—"} />
               <Stat label="Max DD" value={live.portfolio.maxDrawdown < -0.0001 ? PCT(live.portfolio.maxDrawdown) : "0.0%"} />
             </div>
+            <FactorStrip portfolio={live.portfolio} benchName={live.benchName || result.benchmarkName} />
             {live.portfolio.violatesMinInvestment.length > 0 && (
               <div style={{ ...S.warn, marginTop: 6 }}>
                 ⚠ {live.portfolio.violatesMinInvestment.length} allocation(s) below ticket-size minimum

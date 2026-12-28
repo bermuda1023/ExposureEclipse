@@ -85,7 +85,15 @@ export interface OptimizeRequest {
   defaultMaxWeight?: number;
   maxIlliquidWeight?: number;
   allowCash?: boolean;
-  objective?: "sharpe" | "sortino" | "ir" | "min_dd" | "min_var";
+  objective?: "sharpe" | "sortino" | "ir" | "risk_parity" | "min_dd" | "min_var";
+}
+
+export interface CalendarYearRow {
+  year: number;
+  nMonths: number;
+  portfolioReturn: number;
+  benchmarkReturn: number | null;
+  excessReturn: number | null;
 }
 
 export interface PortfolioPoint {
@@ -106,6 +114,17 @@ export interface PortfolioPoint {
   cashWeight?: number;
   illiquidWeight?: number;
   stress?: StressRow[];
+  riskContributions?: Record<string, number>;
+  diversificationRatio?: number;
+  effectiveN?: number;
+  calendarYears?: CalendarYearRow[];
+  winRate?: number | null;
+  calmar?: number | null;
+  bestMonth?: number | null;
+  worstMonth?: number | null;
+  beta?: number | null;
+  upCapture?: number | null;
+  downCapture?: number | null;
 }
 
 export interface StressRow {
@@ -114,6 +133,8 @@ export interface StressRow {
   end: string;
   nMonths: number;
   periodReturn: number | null;
+  benchmarkReturn?: number | null;
+  excessReturn?: number | null;
   maxDrawdown: number | null;
   covered: boolean;
 }
@@ -179,6 +200,7 @@ export interface OptimizeResponse {
   maxInformationRatio: PortfolioPoint;
   minVariance: PortfolioPoint;
   minDrawdown: PortfolioPoint;
+  riskParity?: PortfolioPoint | null;
   totalCapital: number;
   newCapital: number;
   currentTotal: number;

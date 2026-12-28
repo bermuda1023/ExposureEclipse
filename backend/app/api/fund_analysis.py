@@ -30,8 +30,10 @@ from ..services.portfolio_math import (
     apply_fof_fee_monthly,
     apply_mu_shrink,
     asset_information_ratio,
+    calendar_year_returns,
     compute_asset_stats,
     compute_frontier,
+    compute_risk_parity_portfolio,
     correlation_matrix,
     cumulative_curve,
     drawdown_series,
@@ -39,8 +41,10 @@ from ..services.portfolio_math import (
     inject_cash,
     is_illiquid_lockup,
     max_drawdown_from_monthly,
+    portfolio_factor_stats,
     portfolio_monthly_series,
     portfolio_vol,
+    risk_contributions,
     series_from_asset_json,
     sortino_from_monthly,
     score_window,
@@ -167,8 +171,18 @@ class StressRowOut(CamelModel):
     end: str
     n_months: int
     period_return: float | None = None
+    benchmark_return: float | None = None
+    excess_return: float | None = None
     max_drawdown: float | None = None
     covered: bool = False
+
+
+class CalendarYearOut(CamelModel):
+    year: int
+    n_months: int
+    portfolio_return: float
+    benchmark_return: float | None = None
+    excess_return: float | None = None
 
 
 class PortfolioOut(CamelModel):
@@ -189,6 +203,17 @@ class PortfolioOut(CamelModel):
     cash_weight: float = 0.0
     illiquid_weight: float = 0.0
     stress: list[StressRowOut] = Field(default_factory=list)
+    risk_contributions: dict[str, float] = Field(default_factory=dict)
+    diversification_ratio: float = 1.0
+    effective_n: float = 0.0
+    calendar_years: list[CalendarYearOut] = Field(default_factory=list)
+    win_rate: float | None = None
+    calmar: float | None = None
+    best_month: float | None = None
+    worst_month: float | None = None
+    beta: float | None = None
+    up_capture: float | None = None
+    down_capture: float | None = None
 
 
 class AssetStatOut(CamelModel):
@@ -229,6 +254,7 @@ class OptimizeResponse(CamelModel):
     max_information_ratio: PortfolioOut
     min_variance: PortfolioOut
     min_drawdown: PortfolioOut
+    risk_parity: PortfolioOut | None = None
     total_capital: float
     new_capital: float
     current_total: float
@@ -528,6 +554,24 @@ def optimize(req: OptimizeRequest) -> OptimizeResponse:
         fof_fee=fof_fee,
     )
 
+    risk_parity_pt = compute_risk_parity_portfolio(
+        stats=stats,
+        rho=rho,
+        series_by_id=series_by_id,
+        benchmark_series=benchmark_series,
+        risk_free_rate=req.risk_free_rate,
+        hard_min_weights=hard_min_weights,
+        max_weights=max_weights,
+        min_investment_dollars=min_inv_for_solver,
+        total_capital=total_capital,
+        free_weight=free_weight,
+        fixed_weights=fixed_weights if fixed_weights else None,
+        max_names=max_names,
+        illiquid_ids=illiquid_ids,
+        max_illiquid_weight=max_illiquid_weight,
+        fof_fee=fof_fee,
+    )
+
     def _flag_violations(weights: dict[str, float]) -> list[str]:
         # After hard enforcement this should almost always be empty.
         out = []
@@ -555,12 +599,31 @@ def optimize(req: OptimizeRequest) -> OptimizeResponse:
                 start=row["start"],
                 end=row["end"],
                 n_months=row["nMonths"],
-                period_return=row["periodReturn"],
-                max_drawdown=row["maxDrawdown"],
+                period_return=round(row["periodReturn"], 6) if row["periodReturn"] is not None else None,
+                benchmark_return=round(row["benchmarkReturn"], 6) if row["benchmarkReturn"] is not None else None,
+                excess_return=round(row["excessReturn"], 6) if row["excessReturn"] is not None else None,
+                max_drawdown=round(row["maxDrawdown"], 6) if row["maxDrawdown"] is not None else None,
                 covered=row["covered"],
             )
-            for row in stress_results(p.weights, series_by_id)
+            for row in stress_results(
+                p.weights,
+                series_by_id,
+                benchmark_series=benchmark_series,
+                fof_fee=fof_fee,
+            )
         ]
+        rc_map, div_ratio, eff_n = risk_contributions(p.weights, stats, rho)
+        cal_years = [
+            CalendarYearOut(
+                year=row["year"],
+                n_months=row["nMonths"],
+                portfolio_return=round(row["portfolioReturn"], 6),
+                benchmark_return=round(row["benchmarkReturn"], 6) if row["benchmarkReturn"] is not None else None,
+                excess_return=round(row["excessReturn"], 6) if row["excessReturn"] is not None else None,
+            )
+            for row in calendar_year_returns(path, benchmark_series)
+        ]
+        fstats = portfolio_factor_stats(path, benchmark_series)
         return {
             "score_window_start": start,
             "score_window_end": end,
@@ -571,6 +634,17 @@ def optimize(req: OptimizeRequest) -> OptimizeResponse:
                 sum(p.weights.get(a, 0.0) for a in illiquid_ids), 6
             ),
             "stress": stress,
+            "risk_contributions": {k: round(v, 6) for k, v in rc_map.items()},
+            "diversification_ratio": round(div_ratio, 4),
+            "effective_n": round(eff_n, 2),
+            "calendar_years": cal_years,
+            "win_rate": round(fstats["winRate"], 4) if fstats["winRate"] is not None else None,
+            "calmar": round(fstats["calmar"], 4) if fstats["calmar"] is not None else None,
+            "best_month": round(fstats["bestMonth"], 6) if fstats["bestMonth"] is not None else None,
+            "worst_month": round(fstats["worstMonth"], 6) if fstats["worstMonth"] is not None else None,
+            "beta": round(fstats["beta"], 4) if fstats["beta"] is not None else None,
+            "up_capture": round(fstats["upCapture"], 4) if fstats["upCapture"] is not None else None,
+            "down_capture": round(fstats["downCapture"], 4) if fstats["downCapture"] is not None else None,
         }
 
     def _to_wire(p) -> PortfolioPoint_wire:
@@ -669,6 +743,7 @@ def optimize(req: OptimizeRequest) -> OptimizeResponse:
         "sharpe": max_sharpe,
         "sortino": max_sortino if max_sortino is not None else max_sharpe,
         "ir": max_ir if max_ir is not None else max_sharpe,
+        "risk_parity": risk_parity_pt,
         "min_dd": min_dd,
         "min_var": min_var,
     }.get(objective, max_ir if max_ir is not None else max_sharpe)
@@ -736,6 +811,7 @@ def optimize(req: OptimizeRequest) -> OptimizeResponse:
         max_information_ratio=_to_out(max_ir if max_ir is not None else max_sharpe),
         min_variance=_to_out(min_var),
         min_drawdown=_to_out(min_dd),
+        risk_parity=_to_out(risk_parity_pt),
         total_capital=total_capital,
         new_capital=req.new_capital,
         current_total=current_total,
@@ -853,15 +929,24 @@ def custom_portfolio(req: CustomPortfolioRequest) -> CustomPortfolioResponse:
         }
         weights, dropped = enforce_min_investments(weights, req.total_capital, min_map)
         violations = dropped
-        # Recompute path metrics after hard ticket enforcement
+        # Recompute path + analytical metrics after hard ticket enforcement,
+        # preserving fof_fee drag!
+        mu = portfolio_expected_return(weights, stats) - fof_fee_c
+        vol = portfolio_vol(weights, stats, rho)
         monthly = portfolio_monthly_series(weights, series_by_id)
-        monthly_rets = [r for _, r in monthly]
+        monthly_rets = apply_fof_fee_monthly([r for _, r in monthly], fof_fee_c)
+        monthly = [(monthly[i][0], monthly_rets[i]) for i in range(len(monthly))]
         if len(monthly_rets) >= 12:
             ret = _cagr(monthly_rets)
             vol = realized_vol_from_monthly(monthly_rets)
             sharpe = (ret - req.risk_free_rate) / vol if vol > 0 else 0.0
             sortino = sortino_from_monthly(monthly_rets, mar_annual=req.risk_free_rate)
             ir, te = information_ratio_and_te(monthly, bench) if monthly else (0.0, 0.0)
+        else:
+            ret = mu
+            sharpe = (mu - req.risk_free_rate) / vol if vol > 0 else 0.0
+            sortino = 0.0
+            ir, te = 0.0, 0.0
 
     # Curves built from FINAL weights at full resolution (monthly data tops
     # out ~450 points). The old ~200-point downsample could skip the true
@@ -879,6 +964,24 @@ def custom_portfolio(req: CustomPortfolioRequest) -> CustomPortfolioResponse:
     bench_equity = cumulative_curve(bench_rets)
     bench_dd = drawdown_series(bench_rets)
 
+    rc_map, div_ratio, eff_n = risk_contributions(weights, stats, rho)
+    cal_years = [
+        CalendarYearOut(
+            year=row["year"],
+            n_months=row["nMonths"],
+            portfolio_return=round(row["portfolioReturn"], 6),
+            benchmark_return=round(row["benchmarkReturn"], 6) if row["benchmarkReturn"] is not None else None,
+            excess_return=round(row["excessReturn"], 6) if row["excessReturn"] is not None else None,
+        )
+        for row in calendar_year_returns(monthly, bench)
+    ]
+    fstats = portfolio_factor_stats(monthly, bench)
+    sw_start, sw_end, sw_n = score_window(monthly)
+    custom_names = [a for a, w in weights.items() if w > 1e-6 and a != CASH_ID]
+    custom_illiquid = sum(
+        weights.get(a, 0.0) for a in custom_names if is_illiquid_lockup(idx[a].get("lockup"))
+    )
+
     return CustomPortfolioResponse(
         portfolio=PortfolioOut(
             weights={k: round(v, 6) for k, v in weights.items()},
@@ -891,6 +994,23 @@ def custom_portfolio(req: CustomPortfolioRequest) -> CustomPortfolioResponse:
             tracking_error=round(te, 6),
             max_drawdown=round(mdd, 6),
             violates_min_investment=violations,
+            score_window_start=sw_start,
+            score_window_end=sw_end,
+            score_window_months=sw_n,
+            n_names=len(custom_names),
+            cash_weight=round(weights.get(CASH_ID, 0.0), 6),
+            illiquid_weight=round(custom_illiquid, 6),
+            risk_contributions={k: round(v, 6) for k, v in rc_map.items()},
+            diversification_ratio=round(div_ratio, 4),
+            effective_n=round(eff_n, 2),
+            calendar_years=cal_years,
+            win_rate=round(fstats["winRate"], 4) if fstats["winRate"] is not None else None,
+            calmar=round(fstats["calmar"], 4) if fstats["calmar"] is not None else None,
+            best_month=round(fstats["bestMonth"], 6) if fstats["bestMonth"] is not None else None,
+            worst_month=round(fstats["worstMonth"], 6) if fstats["worstMonth"] is not None else None,
+            beta=round(fstats["beta"], 4) if fstats["beta"] is not None else None,
+            up_capture=round(fstats["upCapture"], 4) if fstats["upCapture"] is not None else None,
+            down_capture=round(fstats["downCapture"], 4) if fstats["downCapture"] is not None else None,
         ),
         equity_months=equity_months,
         equity=[round(v, 6) for v in equity],

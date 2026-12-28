@@ -261,6 +261,21 @@ ADAR1 = _mk_series([
     (2026, [-0.015, 0.070, -0.006, 0.021, 0.018, None, None, None, None, None, None, None]),
 ])
 
+# Militia Capital — monthly NET returns from tear sheet through Nov 30, 2026
+# (inception Feb 2021; 70 months; +49.7% ann, 18.9% std dev, -15.0% max DD,
+# Sharpe 2.1, Sortino 5.8, S&P corr 0.06, Russell 2000 corr -0.03).
+# Historical net of 0.5% mgmt / 25% perf over S&P 500 TR (through 2025) and
+# 3M T-Bill (from 2026). New LPs admitted on/after Dec 20, 2026 pay 2% mgmt /
+# 25% perf above 3M T-Bill (~45% annualized on those terms vs 49.7%).
+MILITIA = _mk_series([
+    (2021, [None, 0.097, 0.157, 0.078, 0.062, -0.043, 0.047, 0.011, 0.027, 0.013, -0.028, 0.150]),
+    (2022, [0.169, 0.009, -0.015, 0.077, 0.125, -0.072, 0.004, 0.006, -0.038, 0.131, 0.102, 0.081]),
+    (2023, [-0.010, -0.029, 0.089, 0.065, -0.083, -0.032, -0.042, 0.064, 0.054, -0.011, 0.063, 0.021]),
+    (2024, [0.076, 0.034, 0.078, 0.040, -0.029, -0.002, -0.015, 0.023, 0.025, -0.029, 0.041, -0.009]),
+    (2025, [0.066, 0.026, 0.057, 0.103, 0.054, 0.082, -0.015, 0.024, 0.006, 0.015, 0.062, 0.031]),
+    (2026, [0.108, 0.079, -0.001, -0.020, 0.020, 0.051, 0.093, 0.014, -0.022, 0.019, 0.109, None]),
+])
+
 
 # ────────────── SPY (S&P 500 TR) + AGG (US Aggregate Bond) proxy ──────────────
 
@@ -563,12 +578,13 @@ def main() -> None:
     msci_world = MSCI_WORLD_MONTHLY
 
     payload = {
-        "asOf": "2026-06-30",
+        "asOf": "2026-11-30",
         "note": (
-            "Fund monthly returns transcribed verbatim from investor-letter PDFs; "
-            "SPY / AGG monthly returns are generated deterministically from "
-            "well-known annual total-return anchors with realistic monthly "
-            "volatility (see build_fund_returns.py)."
+            "Fund monthly returns transcribed verbatim from investor-letter PDFs & tear sheets "
+            "(most through Jun 2026; Militia Capital through Nov 2026). Reference indices "
+            "(SPY, AGG, HFRX, R2K, RMC, MDY, MSCI World) use real historical monthly total-return "
+            "series. Optimizer uses shrunk arithmetic expected returns; path metrics (Sortino/IR/DD) "
+            "use common-month intersection of held names."
         ),
         "assets": [
             {
@@ -757,6 +773,25 @@ def main() -> None:
                 "docs": [
                     {"label": "Firm overview (Jun 2026)", "url": "/fund-docs/adar1-firm-overview-2026-06.pdf"},
                 ],
+            },
+            {
+                "id": "militia",
+                "name": "Militia Capital",
+                "kind": "hedge_fund",
+                "strategy": "Long/short equity — uncorrelated small/mid-cap value & special situations",
+                "manager": "David Orr (Militia Capital)",
+                "minInvestment": 250_000,
+                "aumMillions": None,
+                "fees": "2% mgmt / 25% perf above 3M T-Bill (new LPs ≥ Dec 20, 2026; historical 0.5%/25%)",
+                "lockup": "Contact GP",
+                "inception": "2021-02",
+                "returns": MILITIA,
+                "source": "Militia Capital tear sheet (net through Nov 30, 2026; militiacapital.com)",
+                "warning": (
+                    "FEE STEP-UP FOR NEW LPs — Historical +49.7% ann. was net of 0.5% mgmt / 25% perf. "
+                    "New LPs admitted ≥ Dec 20, 2026 pay 2% mgmt / 25% perf above 3M T-Bill "
+                    "(~45% ann. on new terms). Consider setting a conservative Return override."
+                ),
             },
             {
                 "id": "spy",

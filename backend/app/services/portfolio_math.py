@@ -99,9 +99,10 @@ MU_FULL_N = 60
 CASH_ID = "cash"
 
 STRESS_WINDOWS: tuple[tuple[str, str, str], ...] = (
-    ("2020", "2020-01", "2020-12"),
-    ("2022", "2022-01", "2022-12"),
-    ("2025h1", "2025-01", "2025-06"),
+    ("2020 COVID", "2020-01", "2020-12"),
+    ("2022 Bear", "2022-01", "2022-12"),
+    ("2025 H1", "2025-01", "2025-06"),
+    ("2026 YTD", "2026-01", "2026-12"),
 )
 
 
@@ -252,13 +253,20 @@ def score_window(monthly: list[tuple[str, float]]) -> tuple[str | None, str | No
 def stress_results(
     weights: dict[str, float],
     series_by_id: dict[str, ReturnSeries],
+    *,
+    benchmark_series: ReturnSeries | None = None,
+    fof_fee: float = 0.0,
 ) -> list[dict]:
-    """Period return + max DD for the canned FoF stress windows."""
+    """Period return + max DD + benchmark comparison for canned FoF stress windows."""
     path = portfolio_monthly_series(weights, series_by_id)
+    if fof_fee > 0 and path:
+        adj = apply_fof_fee_monthly([r for _, r in path], fof_fee)
+        path = [(path[i][0], adj[i]) for i in range(len(path))]
     by_month = {m: r for m, r in path}
     out: list[dict] = []
     for label, start, end in STRESS_WINDOWS:
-        rets = [by_month[m] for m in sorted(by_month) if start <= m <= end]
+        ms = [m for m in sorted(by_month) if start <= m <= end]
+        rets = [by_month[m] for m in ms]
         if len(rets) < 3:
             out.append(
                 {
@@ -267,6 +275,8 @@ def stress_results(
                     "end": end,
                     "nMonths": len(rets),
                     "periodReturn": None,
+                    "benchmarkReturn": None,
+                    "excessReturn": None,
                     "maxDrawdown": None,
                     "covered": False,
                 }
@@ -275,18 +285,176 @@ def stress_results(
         cum = 1.0
         for r in rets:
             cum *= 1 + r
+        port_ret = cum - 1.0
+        bench_ret: float | None = None
+        excess_ret: float | None = None
+        if benchmark_series is not None:
+            b_rets = [benchmark_series.returns[m] for m in ms if m in benchmark_series.returns]
+            if len(b_rets) == len(ms):
+                b_cum = 1.0
+                for r in b_rets:
+                    b_cum *= 1 + r
+                bench_ret = b_cum - 1.0
+                excess_ret = port_ret - bench_ret
         out.append(
             {
                 "label": label,
                 "start": start,
                 "end": end,
                 "nMonths": len(rets),
-                "periodReturn": cum - 1.0,
+                "periodReturn": port_ret,
+                "benchmarkReturn": bench_ret,
+                "excessReturn": excess_ret,
                 "maxDrawdown": max_drawdown_from_monthly(rets),
                 "covered": True,
             }
         )
     return out
+
+
+def risk_contributions(
+    weights: dict[str, float],
+    stats: dict[str, AssetStat],
+    rho: dict[str, dict[str, float]],
+) -> tuple[dict[str, float], float, float]:
+    """Return (risk_contribution_pct, diversification_ratio, effective_n).
+
+    risk_contribution_pct[i] = w_i * (Sigma w)_i / (w^T Sigma w), summing to 1.0
+    across active risky assets.
+    diversification_ratio = (sum w_i sigma_i) / sigma_p (>= 1.0).
+    effective_n = (sum_{i!=cash} w_i)^2 / sum_{i!=cash} w_i^2.
+    """
+    active = [a for a, w in weights.items() if w > 1e-9 and a in stats]
+    if not active:
+        return {}, 1.0, 0.0
+
+    # Marginal variance contribution (Sigma w)_i
+    sigma_w: dict[str, float] = {}
+    for i in active:
+        si = stats[i].annualised_vol
+        acc = 0.0
+        for j in active:
+            acc += weights[j] * si * stats[j].annualised_vol * rho[i][j]
+        sigma_w[i] = acc
+
+    total_var = sum(weights[i] * sigma_w[i] for i in active)
+    rc: dict[str, float] = {}
+    if total_var > 1e-18:
+        for i in active:
+            rc[i] = (weights[i] * sigma_w[i]) / total_var
+        port_vol = math.sqrt(total_var)
+        weighted_vol = sum(weights[i] * stats[i].annualised_vol for i in active)
+        div_ratio = weighted_vol / port_vol if port_vol > 0 else 1.0
+    else:
+        div_ratio = 1.0
+
+    non_cash = [weights[a] for a in active if a != CASH_ID]
+    s_nc = sum(non_cash)
+    s_sq = sum(w * w for w in non_cash)
+    eff_n = (s_nc * s_nc) / s_sq if s_sq > 1e-18 else 0.0
+    return rc, div_ratio, eff_n
+
+
+def calendar_year_returns(
+    monthly: list[tuple[str, float]],
+    benchmark: ReturnSeries | None = None,
+) -> list[dict]:
+    """Compound monthly returns by calendar year alongside benchmark over the same months."""
+    if not monthly:
+        return []
+    by_year: dict[str, list[tuple[str, float]]] = {}
+    for m, r in monthly:
+        yr = m[:4]
+        by_year.setdefault(yr, []).append((m, r))
+
+    out: list[dict] = []
+    for yr in sorted(by_year):
+        items = by_year[yr]
+        cum = 1.0
+        for _, r in items:
+            cum *= 1.0 + r
+        port_ret = cum - 1.0
+        bench_ret: float | None = None
+        excess_ret: float | None = None
+        if benchmark is not None:
+            b_vals = [benchmark.returns[m] for m, _ in items if m in benchmark.returns]
+            if len(b_vals) == len(items):
+                bc = 1.0
+                for br in b_vals:
+                    bc *= 1.0 + br
+                bench_ret = bc - 1.0
+                excess_ret = port_ret - bench_ret
+        out.append(
+            {
+                "year": int(yr),
+                "nMonths": len(items),
+                "portfolioReturn": port_ret,
+                "benchmarkReturn": bench_ret,
+                "excessReturn": excess_ret,
+            }
+        )
+    return out
+
+
+def portfolio_factor_stats(
+    monthly: list[tuple[str, float]],
+    benchmark: ReturnSeries | None = None,
+) -> dict[str, float | None]:
+    """Compute win rate, Calmar, best/worst month, beta, and up/down capture vs benchmark."""
+    if not monthly:
+        return {
+            "winRate": None,
+            "calmar": None,
+            "bestMonth": None,
+            "worstMonth": None,
+            "beta": None,
+            "upCapture": None,
+            "downCapture": None,
+        }
+    rets = [r for _, r in monthly]
+    n = len(rets)
+    win_rate = sum(1 for r in rets if r > 0) / n
+    best_month = max(rets)
+    worst_month = min(rets)
+    cagr = _cagr(rets) if n >= 12 else None
+    mdd = max_drawdown_from_monthly(rets) if n >= 12 else 0.0
+    calmar = (cagr / abs(mdd)) if (cagr is not None and mdd < -1e-6) else None
+
+    beta: float | None = None
+    up_capture: float | None = None
+    down_capture: float | None = None
+    if benchmark is not None:
+        paired = [(r, benchmark.returns[m]) for m, r in monthly if m in benchmark.returns]
+        if len(paired) >= 6:
+            ps = [p[0] for p in paired]
+            bs = [p[1] for p in paired]
+            mp = sum(ps) / len(ps)
+            mb = sum(bs) / len(bs)
+            vb = sum((b - mb) ** 2 for b in bs)
+            if vb > 1e-18:
+                cov = sum((ps[i] - mp) * (bs[i] - mb) for i in range(len(ps)))
+                beta = cov / vb
+            up_pairs = [(p, b) for p, b in paired if b > 0]
+            down_pairs = [(p, b) for p, b in paired if b < 0]
+            if up_pairs:
+                p_up = sum(p for p, _ in up_pairs) / len(up_pairs)
+                b_up = sum(b for _, b in up_pairs) / len(up_pairs)
+                if b_up > 1e-9:
+                    up_capture = p_up / b_up
+            if down_pairs:
+                p_dn = sum(p for p, _ in down_pairs) / len(down_pairs)
+                b_dn = sum(b for _, b in down_pairs) / len(down_pairs)
+                if b_dn < -1e-9:
+                    down_capture = p_dn / b_dn
+    return {
+        "winRate": win_rate,
+        "calmar": calmar,
+        "bestMonth": best_month,
+        "worstMonth": worst_month,
+        "beta": beta,
+        "upCapture": up_capture,
+        "downCapture": down_capture,
+    }
 
 
 def _apply_overrides(
@@ -1214,6 +1382,165 @@ def compute_frontier(
     if benchmark_series is not None:
         max_ir = max(points, key=lambda p: p.information_ratio)
     return frontier, max_sharpe, min_var, max_sortino, min_dd, max_ir
+
+
+def compute_risk_parity_portfolio(
+    stats: dict[str, AssetStat],
+    rho: dict[str, dict[str, float]],
+    series_by_id: dict[str, ReturnSeries] | None = None,
+    benchmark_series: ReturnSeries | None = None,
+    risk_free_rate: float = 0.04,
+    hard_min_weights: dict[str, float] | None = None,
+    max_weights: dict[str, float] | None = None,
+    min_investment_dollars: dict[str, float] | None = None,
+    total_capital: float = 0.0,
+    free_weight: float = 1.0,
+    fixed_weights: dict[str, float] | None = None,
+    max_names: int | None = None,
+    illiquid_ids: Sequence[str] | None = None,
+    max_illiquid_weight: float = 1.0,
+    fof_fee: float = 0.0,
+) -> PortfolioPoint:
+    """Compute an Equal Risk Contribution (Risk Parity) book under all FoF constraints.
+
+    Starts from inverse-volatility weights across eligible non-cash assets,
+    runs multiplicative ERC updates (w_i <- w_i / sqrt(k * RC_i)), then
+    projects through ``_finalize_feasible_weights`` so tickets, caps,
+    no-sell floors, max_names, and illiquid limits are strictly honored.
+    """
+    ids = list(stats)
+    if not ids:
+        return PortfolioPoint({}, 0.0, 0.0, 0.0, 0.0)
+    hard_min_weights = hard_min_weights or {}
+    max_weights = max_weights or {}
+    min_investment_dollars = min_investment_dollars or {}
+    fixed_weights = fixed_weights or {}
+    illiquid_set = set(illiquid_ids or ())
+
+    # Eligible non-cash assets (skip ticket-infeasible unless protected)
+    eligible = [
+        a for a in ids
+        if a != CASH_ID
+        and (
+            hard_min_weights.get(a, 0.0) > 1e-9
+            or not ticket_infeasible(
+                a,
+                total_capital=total_capital,
+                min_investment=min_investment_dollars,
+                max_weights=max_weights,
+            )
+        )
+    ]
+    if max_names is not None and max_names > 0 and len(eligible) > max_names:
+        must = [a for a in eligible if hard_min_weights.get(a, 0.0) > 1e-9]
+        opt = [a for a in eligible if a not in must]
+        # Prefer lowest-vol / highest-Sharpe-ish diversifiers when trimming to max_names
+        opt.sort(key=lambda a: (-(stats[a].expected_return - risk_free_rate) / max(stats[a].annualised_vol, 0.01)))
+        eligible = must + opt[: max(0, max_names - len(must))]
+
+    if not eligible:
+        w = {a: (1.0 if a == CASH_ID else 0.0) for a in ids}
+    else:
+        # Inverse-vol start
+        inv_vol = {a: 1.0 / max(stats[a].annualised_vol, 0.02) for a in eligible}
+        s = sum(inv_vol.values()) or 1.0
+        w_erc = {a: inv_vol[a] / s for a in eligible}
+        k = len(eligible)
+        target_rc = 1.0 / k
+        for _ in range(40):
+            rc, _, _ = risk_contributions(w_erc, stats, rho)
+            if not rc:
+                break
+            next_w: dict[str, float] = {}
+            for a in eligible:
+                rci = max(rc.get(a, target_rc), 1e-6)
+                next_w[a] = w_erc[a] * math.sqrt(target_rc / rci)
+            sn = sum(next_w.values()) or 1.0
+            w_erc = {a: next_w[a] / sn for a in eligible}
+
+        w = {a: 0.0 for a in ids}
+        if free_weight <= 1e-12:
+            for a in ids:
+                w[a] = fixed_weights.get(a, 0.0)
+        else:
+            for a in ids:
+                w[a] = fixed_weights.get(a, 0.0) + w_erc.get(a, 0.0) * free_weight
+        sw = sum(w.values()) or 1.0
+        w = {a: v / sw for a, v in w.items()}
+
+    final_w = _finalize_feasible_weights(
+        w,
+        max_weights=max_weights,
+        min_investment_dollars=min_investment_dollars,
+        total_capital=total_capital,
+        hard_min_weights=hard_min_weights,
+        max_names=max_names,
+        illiquid_set=illiquid_set,
+        max_illiquid_weight=max_illiquid_weight,
+    )
+    if final_w is None:
+        final_w = {a: fixed_weights.get(a, 0.0) for a in ids}
+        sf = sum(final_w.values())
+        if sf > 0:
+            final_w = {a: v / sf for a, v in final_w.items()}
+        elif CASH_ID in final_w:
+            final_w[CASH_ID] = 1.0
+
+    mu = portfolio_expected_return(final_w, stats) - fof_fee
+    vol_analytical = portfolio_vol(final_w, stats, rho)
+    sortino = 0.0
+    mdd = 0.0
+    ir = 0.0
+    te = 0.0
+    realized_cagr = None
+    realized_vol = None
+    n_path = 0
+    if series_by_id is not None:
+        monthly_series = portfolio_monthly_series(final_w, series_by_id)
+        monthly_rets = apply_fof_fee_monthly([r for _, r in monthly_series], fof_fee)
+        n_path = len(monthly_rets)
+        monthly_series = [(m, monthly_rets[i]) for i, (m, _) in enumerate(monthly_series)]
+        if n_path >= MIN_MONTHS_FOR_TAIL_METRICS:
+            mdd = max_drawdown_from_monthly(monthly_rets)
+            realized_cagr = _cagr(monthly_rets)
+            realized_vol = realized_vol_from_monthly(monthly_rets)
+        if n_path >= MIN_MONTHS_FOR_PATH_RANKING:
+            sortino = sortino_from_monthly(monthly_rets, mar_annual=risk_free_rate)
+            if benchmark_series is not None:
+                ir, te = information_ratio_and_te(monthly_series, benchmark_series)
+
+    path_ok = (
+        n_path >= MIN_MONTHS_FOR_PATH_RANKING
+        and realized_vol is not None
+        and realized_vol > 0
+        and realized_cagr is not None
+    )
+    if path_ok:
+        sharpe = (realized_cagr - risk_free_rate) / realized_vol  # type: ignore[operator]
+        ann_ret_display = realized_cagr
+        vol = realized_vol
+    else:
+        sharpe = (mu - risk_free_rate) / vol_analytical if vol_analytical > 0 else 0.0
+        ann_ret_display = (
+            realized_cagr
+            if realized_cagr is not None
+            else portfolio_display_cagr_blend(final_w, stats)
+        )
+        vol = vol_analytical
+
+    return PortfolioPoint(
+        weights=final_w,
+        annualised_return=ann_ret_display,
+        expected_return=mu,
+        annualised_vol=vol,
+        sharpe=sharpe,
+        sortino=sortino,
+        information_ratio=ir,
+        tracking_error=te,
+        max_drawdown=mdd,
+        realized_return=realized_cagr,
+        realized_vol=realized_vol,
+    )
 
 
 def series_from_asset_json(asset: dict) -> ReturnSeries:

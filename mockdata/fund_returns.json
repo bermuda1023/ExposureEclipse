@@ -1,6 +1,6 @@
 {
-  "asOf": "2026-06-30",
-  "note": "Fund monthly returns transcribed from investor-letter PDFs. Reference indices (SPY, AGG, HFRX, R2K, RMC, MDY, MSCI World) use real historical monthly total-return series (see build_fund_returns.py). Optimizer uses arithmetic expected returns net of mgmt-fee drag by default; path metrics (Sortino/IR/DD) use common-month intersection of holdings.",
+  "asOf": "2026-11-30",
+  "note": "Fund monthly returns transcribed verbatim from investor-letter PDFs & tear sheets (most through Jun 2026; Militia Capital through Nov 2026). Reference indices (SPY, AGG, HFRX, R2K, RMC, MDY, MSCI World) use real historical monthly total-return series. Optimizer uses shrunk arithmetic expected returns; path metrics (Sortino/IR/DD) use common-month intersection of held names.",
   "assets": [
     {
       "id": "gator",
@@ -7897,6 +7897,302 @@
           "url": "/fund-docs/adar1-firm-overview-2026-06.pdf"
         }
       ]
+    },
+    {
+      "id": "militia",
+      "name": "Militia Capital",
+      "kind": "hedge_fund",
+      "strategy": "Long/short equity \u2014 uncorrelated small/mid-cap value & special situations",
+      "manager": "David Orr (Militia Capital)",
+      "minInvestment": 250000,
+      "aumMillions": null,
+      "fees": "2% mgmt / 25% perf above 3M T-Bill (new LPs \u2265 Dec 20, 2026; historical 0.5%/25%)",
+      "lockup": "Contact GP",
+      "inception": "2021-02",
+      "returns": [
+        {
+          "month": "2021-02",
+          "ret": 0.097
+        },
+        {
+          "month": "2021-03",
+          "ret": 0.157
+        },
+        {
+          "month": "2021-04",
+          "ret": 0.078
+        },
+        {
+          "month": "2021-05",
+          "ret": 0.062
+        },
+        {
+          "month": "2021-06",
+          "ret": -0.043
+        },
+        {
+          "month": "2021-07",
+          "ret": 0.047
+        },
+        {
+          "month": "2021-08",
+          "ret": 0.011
+        },
+        {
+          "month": "2021-09",
+          "ret": 0.027
+        },
+        {
+          "month": "2021-10",
+          "ret": 0.013
+        },
+        {
+          "month": "2021-11",
+          "ret": -0.028
+        },
+        {
+          "month": "2021-12",
+          "ret": 0.15
+        },
+        {
+          "month": "2022-01",
+          "ret": 0.169
+        },
+        {
+          "month": "2022-02",
+          "ret": 0.009
+        },
+        {
+          "month": "2022-03",
+          "ret": -0.015
+        },
+        {
+          "month": "2022-04",
+          "ret": 0.077
+        },
+        {
+          "month": "2022-05",
+          "ret": 0.125
+        },
+        {
+          "month": "2022-06",
+          "ret": -0.072
+        },
+        {
+          "month": "2022-07",
+          "ret": 0.004
+        },
+        {
+          "month": "2022-08",
+          "ret": 0.006
+        },
+        {
+          "month": "2022-09",
+          "ret": -0.038
+        },
+        {
+          "month": "2022-10",
+          "ret": 0.131
+        },
+        {
+          "month": "2022-11",
+          "ret": 0.102
+        },
+        {
+          "month": "2022-12",
+          "ret": 0.081
+        },
+        {
+          "month": "2023-01",
+          "ret": -0.01
+        },
+        {
+          "month": "2023-02",
+          "ret": -0.029
+        },
+        {
+          "month": "2023-03",
+          "ret": 0.089
+        },
+        {
+          "month": "2023-04",
+          "ret": 0.065
+        },
+        {
+          "month": "2023-05",
+          "ret": -0.083
+        },
+        {
+          "month": "2023-06",
+          "ret": -0.032
+        },
+        {
+          "month": "2023-07",
+          "ret": -0.042
+        },
+        {
+          "month": "2023-08",
+          "ret": 0.064
+        },
+        {
+          "month": "2023-09",
+          "ret": 0.054
+        },
+        {
+          "month": "2023-10",
+          "ret": -0.011
+        },
+        {
+          "month": "2023-11",
+          "ret": 0.063
+        },
+        {
+          "month": "2023-12",
+          "ret": 0.021
+        },
+        {
+          "month": "2024-01",
+          "ret": 0.076
+        },
+        {
+          "month": "2024-02",
+          "ret": 0.034
+        },
+        {
+          "month": "2024-03",
+          "ret": 0.078
+        },
+        {
+          "month": "2024-04",
+          "ret": 0.04
+        },
+        {
+          "month": "2024-05",
+          "ret": -0.029
+        },
+        {
+          "month": "2024-06",
+          "ret": -0.002
+        },
+        {
+          "month": "2024-07",
+          "ret": -0.015
+        },
+        {
+          "month": "2024-08",
+          "ret": 0.023
+        },
+        {
+          "month": "2024-09",
+          "ret": 0.025
+        },
+        {
+          "month": "2024-10",
+          "ret": -0.029
+        },
+        {
+          "month": "2024-11",
+          "ret": 0.041
+        },
+        {
+          "month": "2024-12",
+          "ret": -0.009
+        },
+        {
+          "month": "2025-01",
+          "ret": 0.066
+        },
+        {
+          "month": "2025-02",
+          "ret": 0.026
+        },
+        {
+          "month": "2025-03",
+          "ret": 0.057
+        },
+        {
+          "month": "2025-04",
+          "ret": 0.103
+        },
+        {
+          "month": "2025-05",
+          "ret": 0.054
+        },
+        {
+          "month": "2025-06",
+          "ret": 0.082
+        },
+        {
+          "month": "2025-07",
+          "ret": -0.015
+        },
+        {
+          "month": "2025-08",
+          "ret": 0.024
+        },
+        {
+          "month": "2025-09",
+          "ret": 0.006
+        },
+        {
+          "month": "2025-10",
+          "ret": 0.015
+        },
+        {
+          "month": "2025-11",
+          "ret": 0.062
+        },
+        {
+          "month": "2025-12",
+          "ret": 0.031
+        },
+        {
+          "month": "2026-01",
+          "ret": 0.108
+        },
+        {
+          "month": "2026-02",
+          "ret": 0.079
+        },
+        {
+          "month": "2026-03",
+          "ret": -0.001
+        },
+        {
+          "month": "2026-04",
+          "ret": -0.02
+        },
+        {
+          "month": "2026-05",
+          "ret": 0.02
+        },
+        {
+          "month": "2026-06",
+          "ret": 0.051
+        },
+        {
+          "month": "2026-07",
+          "ret": 0.093
+        },
+        {
+          "month": "2026-08",
+          "ret": 0.014
+        },
+        {
+          "month": "2026-09",
+          "ret": -0.022
+        },
+        {
+          "month": "2026-10",
+          "ret": 0.019
+        },
+        {
+          "month": "2026-11",
+          "ret": 0.109
+        }
+      ],
+      "source": "Militia Capital tear sheet (net through Nov 30, 2026; militiacapital.com)",
+      "warning": "FEE STEP-UP FOR NEW LPs \u2014 Historical +49.7% ann. was net of 0.5% mgmt / 25% perf. New LPs admitted \u2265 Dec 20, 2026 pay 2% mgmt / 25% perf above 3M T-Bill (~45% ann. on new terms). Consider setting a conservative Return override."
     },
     {
       "id": "spy",
